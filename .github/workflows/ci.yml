@@ -24,7 +24,7 @@ jobs:
         # Pinned to match .pre-commit-config.yaml. Unpinned installs let CI and
         # pre-commit drift apart and disagree on formatting or type errors.
         run: |
-          pip install ruff==0.16.9 mypy==1.19.1 paho-mqtt==2.2.0
+          pip install ruff==0.16.9 mypy==1.19.1 paho-mqtt==2.2.0 pytest
 
       - name: Run ruff lint
         run: ruff check .
