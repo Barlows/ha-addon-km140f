@@ -1,9 +1,5 @@
 # Junctek KM140F — Home Assistant Add-on
 
-https://s.click.aliexpress.com/e/_c4MP4mrn
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-
 TCP → MQTT bridge for the **Junctek KM140F** battery monitor connected via a WiFi module (port 8899).
 
 The add-on connects to the monitor over TCP, parses the push data stream (`:A=` lines) and energy totals (`:C=` lines), and publishes everything to Home Assistant via **MQTT Discovery** — no manual entity configuration needed.
@@ -22,96 +18,130 @@ The add-on connects to the monitor over TCP, parses the push data stream (`:A=` 
 ## Prerequisites
 
 - Junctek KM140F with a WiFi module (known IP address, port 8899)
-- **Mosquitto** MQTT broker add-on installed and running
+- **Mosquitto** MQTT broker add-on installed and running. When `mqtt_host` is left empty, the add-on automatically uses the Supervisor-managed MQTT service credentials.
 
 ---
 
 ## Configuration
 
 | Option | Default | Description |
-|--------|---------|-------------|
+| --- | --- | --- |
 | `monitor_host` | `192.168.0.204` | IP address of the KM140F WiFi module |
+| `monitor_hosts` | *(empty)* | Optional comma-separated list of monitor hosts for multiple devices. Overrides `monitor_host` when set. Additional devices get IDs `<device_id>_2`, `<device_id>_3`, ... |
 | `monitor_port` | `8899` | TCP port (fixed by Junctek) |
-| `mqtt_host` | `core-mosquitto` | MQTT broker hostname |
-| `mqtt_port` | `1883` | MQTT broker port |
-| `mqtt_user` | _(empty)_ | MQTT username (if auth enabled) |
-| `mqtt_pass` | _(empty)_ | MQTT password |
-| `mqtt_use_tls` | `false` | Enable TLS encryption for MQTT connection |
-| `mqtt_tls_ca_cert` | _(empty)_ | Path to custom CA certificate (optional) |
-| `device_id` | `junctek_km140f` | Unique device ID (used as MQTT topic prefix) |
+| `mqtt_host` | *(empty)* | MQTT broker hostname. Leave empty to auto-detect the Supervisor MQTT service (falls back to `core-mosquitto`) |
+| `mqtt_port` | `1883` | MQTT broker port (used when `mqtt_host` is set manually) |
+| `mqtt_user` | *(empty)* | MQTT username (if auth enabled and not using Supervisor discovery) |
+| `mqtt_pass` | *(empty)* | MQTT password |
+| `mqtt_use_tls` | `false` | Enable TLS encryption for the MQTT connection |
+| `mqtt_tls_ca_cert` | *(empty)* | Path to a custom CA certificate (optional) |
+| `device_id` | `junctek_km140f` | Unique device ID (used as the MQTT topic prefix; letters, digits, `-`, `_` only) |
 | `device_name` | `Junctek KM140F` | Friendly name shown in Home Assistant |
-| ~~`sw_version`~~ | — | *Removed in v2.3.1 — now derived from the add-on version automatically* |
 | `poll_c_interval` | `30` | How often to request `:C=` energy totals (seconds) |
-| `reconnect_delay` | `5` | Seconds between TCP reconnection attempts |
+| `reconnect_delay` | `5` | Initial delay between TCP reconnection attempts (seconds) |
+| `max_reconnect_delay` | `300` | Maximum exponential backoff delay (seconds) |
 | `socket_timeout` | `15` | TCP socket timeout (seconds) |
+| `stale_timeout` | `60` | Reconnect if no data is received for this many seconds |
 | `mqtt_keepalive` | `60` | MQTT keepalive interval (seconds) |
+| `buffer_max_size` | `1000` | Maximum number of topics buffered while MQTT is unavailable |
+| `log_level` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
+| `log_format` | `text` | `text` or `json` structured logs |
+| `http_bind_host` | `127.0.0.1` | Bind address for the health/metrics/web UI HTTP servers. Set to `0.0.0.0` to expose them on the LAN (no authentication!) |
+| `enable_metrics` | `false` | Enable Prometheus metrics on `metrics_port` |
+| `metrics_port` | `8080` | Prometheus metrics port |
+| `enable_health_check` | `true` | Enable the HTTP health endpoint on `health_check_port` |
+| `health_check_port` | `8081` | Health check port (`/health`) |
+| `enable_web_ui` | `true` | Enable the simple live web UI on `web_ui_port` |
+| `web_ui_port` | `8082` | Web UI port |
+| `enable_persistence` | `true` | Store historical samples in SQLite at `/data/km140f.db` |
+| `db_retention_days` | `30` | Number of days of history to retain |
+| `db_write_interval` | `60` | Minimum seconds between persisted samples |
+| `enable_alerts` | `true` | Enable threshold alerts |
+| `alert_voltage_min` | *(empty)* | Explicit low-voltage alert threshold (V). Leave empty to use auto-detected pack voltage class |
+| `alert_voltage_max` | *(empty)* | Explicit high-voltage alert threshold (V). May be set independently of `alert_voltage_min` |
+| `alert_soc_min` | `20.0` | Low state-of-charge alert threshold (%) |
+| `alert_cooldown` | `300` | Seconds between repeated alert log entries |
+| ~~`sw_version`~~ | — | *Removed in v2.3.1 — now derived from the add-on version automatically* |
+
+Additional environment-only options for Docker/development use: `db_path`, `db_cleanup_interval`, `fallback_file_path` (default `/data/km140f_fallback.jsonl`), `fallback_max_bytes`, `throttle_heartbeat_interval`, `http_bind_host`.
 
 ---
 
 ## Entities created in Home Assistant
 
 | Entity | Unit | Notes |
-|--------|------|-------|
-| Voltage | V | |
+| --- | --- | --- |
+| Voltage | V |  |
 | Current | A | positive = charging, negative = discharging |
 | Power | W | positive = charging, negative = discharging |
-| Remaining Capacity | Ah | |
+| Remaining Capacity | Ah |  |
 | Time Remaining | min | to full discharge or charge (duration sensor) |
-| Nominal Voltage | V | auto-detected pack size |
-| Alert State | — | `ok` or `alert` |
+| Nominal Voltage | V | auto-detected pack size (latched after two consistent readings) |
+| Alert State | — | `ok` or `alert` (dedicated retained topic `<device_id>/alert_state`) |
 | Set Capacity | Ah | configured in the monitor (diagnostic entity) |
-| State of Charge | % | calculated from Remaining / Set Capacity |
+| State of Charge | % | calculated from Remaining / Set Capacity; unknown when capacity is 0 |
 | Total Energy Charged | kWh | cumulative, from `:C=` |
 | Total Energy Discharged | kWh | cumulative, from `:C=` |
-| Status | text | `Charging` or `Discharging` |
+| Status | enum | `Charging` or `Discharging` |
 
 ---
 
 ## Features
 
-- **Automatic discovery**: Sensors are created automatically via a single MQTT device-discovery message
+- **Automatic discovery**: Sensors are created automatically via a single MQTT device-discovery message per device
 - **Recovers after HA restart**: Re-publishes discovery on the Home Assistant birth message
-- **Staleness watchdog**: Automatically reconnects if no data is received for 60 seconds
-- **Exponential backoff**: Reconnection delay increases gradually (up to 5 minutes max)
+- **Staleness watchdog**: Automatically reconnects if no data is received for `stale_timeout` seconds
+- **Exponential backoff**: Reconnection delay increases gradually up to `max_reconnect_delay`, and resets after a healthy data session
 - **MQTT TLS support**: Optional TLS encryption for secure MQTT connections
-- **Robust parsing**: Handles `\r\n` line endings, extra fields, and malformed data gracefully
-- **Clean shutdown**: Properly publishes offline status on SIGTERM/SIGINT
-- **Data buffering**: Messages buffered when MQTT is down, flushed on reconnect
-- **Health check endpoint**: HTTP endpoint at `/health` (port 8081)
-- **Prometheus metrics**: Metrics at `/metrics` (port 8080)
-- **Multiple device support**: Configure multiple KM140F devices via `MONITOR_HOSTS`
-- **Graceful degradation**: Data written to fallback file when MQTT unavailable
-- **Structured logging**: JSON log format support via `LOG_FORMAT=json`
-- **Configuration validation**: Validates at startup with helpful errors
+- **Robust parsing**: Handles `\r\n` line endings, extra fields, malformed data, and oversized unterminated lines
+- **Clean shutdown**: Publishes offline status on SIGTERM/SIGINT and disconnects MQTT cleanly
+- **Latest-value buffering**: While MQTT is down, the latest payload per topic is buffered and flushed on reconnect (bounded buffer)
+- **Fallback file**: If MQTT publishing fails, state snapshots are appended to a size-capped JSONL fallback file
+- **Health check endpoint**: HTTP endpoint at `/health` (port 8081) with per-device connection state
+- **Prometheus metrics**: Metrics at `/metrics` (port 8080, enable with `enable_metrics`)
+- **Multiple device support**: Configure multiple KM140F devices via `monitor_hosts`; each gets separate MQTT topics, discovery, alerts, and DB rows
+- **Structured logging**: JSON log format support via `log_format: json`
+- **Configuration validation**: Validates all options at startup with helpful errors; invalid env values are reported before exiting
 - **Docker healthcheck**: `HEALTHCHECK` instruction in Dockerfile
-- **Automatic voltage class detection**: Alert thresholds adapt to 12 V / 24 V / 36 V / 48 V packs
-- **Actionable alerts**: Alerts published to MQTT so automations can react
-- **Configuration hot-reload**: Reload config via SIGHUP without restarting
-- **Data persistence**: SQLite storage for historical data (30-day retention)
-- **Alerting**: Threshold-based alerts for voltage and SOC
-- **Web UI**: Simple web interface at port 8082 for live data
+- **Automatic voltage class detection**: Alert thresholds adapt to 12 V / 24 V / 36 V / 48 V packs; thresholds stay tied to the latched class
+- **Actionable alerts**: Stable alert keys (`voltage_low`, `voltage_high`, `soc_low`) published to MQTT, with state-change-only publishing
+- **Configuration hot-reload**: Reload config from the environment via SIGHUP (rebuilds connections; invalid config is rejected and the old one kept)
+- **Data persistence**: SQLite storage for historical data (`db_write_interval` downsampling, 30-day retention, automatic schema migration)
+- **Web UI**: Simple web interface at port 8082 for live data (device names are HTML-escaped; binds localhost by default)
 - **Docker Compose**: Easy local development with `docker-compose up`
+
+### HTTP endpoints
+
+All HTTP servers bind to `http_bind_host` (`127.0.0.1` by default) and have no authentication.
+
+- `GET /health` (port 8081) — JSON health status; returns `503` unless MQTT and all devices are connected
+- `GET /metrics` (port 8080, when `enable_metrics` is enabled) — Prometheus text metrics
+- `GET /` (port 8082) — live dashboard
+- `GET /api/data` (port 8082) — latest published values keyed by device ID
+- `GET /api/history?limit=100&device_id=<id>` (port 8082) — recent persisted rows (requires persistence enabled)
 
 ---
 
 ## Protocol notes
 
-The KM140F WiFi module streams data automatically without polling.
-Push format (confirmed by field-testing against display readings):
+The KM140F WiFi module streams data automatically without polling. Push format (confirmed by field-testing against display readings):
 
 ```
 :A=<voltage*100>,<current*1000>,<direction>,<minutes>,<ah*1000>,<capacity*10>,...
 :C=<charged_kwh*1000>,<discharged_kwh*1000>,...
 ```
 
-Direction: `0` = discharging, `1` = charging.
+Direction: `0` = discharging, `1` = charging. Values with an invalid direction are rejected.
 
 ---
 
 ## Releases
 
 | Version | Description |
-|---------|-------------|
+| --- | --- |
+| [v2.5.0](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.5.0) | Reliability overhaul: fixed paho v2 disconnect callback, working multi-device support, alert discovery/dedup fixes, voltage-class latching, reconnect backoff reset, metrics/fallback/reload fixes, HA MQTT service discovery, security hardening, modular package + 91% test coverage |
+| [v2.4.3](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.4.3) | Fix pre-commit/CI tool version drift |
+| [v2.4.2](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.4.2) | Mypy fixes in tests and CI coverage alignment |
 | [v2.4.1](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.4.1) | Set Capacity moved to diagnostics |
 | [v2.4.0](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.4.0) | Auto voltage class detection, actionable alerts, duration sensor |
 | [v2.3.1](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.3.1) | Firmware version now tracks the actual add-on version |

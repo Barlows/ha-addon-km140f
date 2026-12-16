@@ -19,7 +19,7 @@
 
 1. Go to the add-on **Configuration** tab
 2. Set `monitor_host` to your KM140F WiFi module IP
-3. Configure MQTT settings (usually `core-mosquitto`)
+3. Leave MQTT settings empty to use the Supervisor Mosquitto service automatically (or enter a broker manually)
 4. Click **Save**
 
 ### 3. Start

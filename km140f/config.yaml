@@ -1,6 +1,6 @@
 name: "Junctek KM140F"
 description: "TCP→MQTT bridge for Junctek KM140F battery monitor via WiFi module"
-version: "2.4.3"
+version: "2.5.0"
 slug: "km140f"
 url: "https://github.com/Barlows/ha-addon-km140f"
 arch:
@@ -12,13 +12,18 @@ arch:
 host_network: true
 map: []
 init: false
+boot: auto
+startup: application
+services:
+  - "mqtt:want"
 
 options:
   monitor_host: "192.168.0.204"
+  monitor_hosts: ""
   monitor_port: 8899
-  mqtt_host: "core-mosquitto"
+  mqtt_host: ""
   mqtt_port: 1883
-  mqtt_user: "km140f"
+  mqtt_user: ""
   mqtt_pass: ""
   mqtt_use_tls: false
   mqtt_tls_ca_cert: ""
@@ -26,21 +31,62 @@ options:
   device_name: "Junctek KM140F"
   poll_c_interval: 30
   reconnect_delay: 5
+  max_reconnect_delay: 300
   socket_timeout: 15
+  stale_timeout: 60
   mqtt_keepalive: 60
+  buffer_max_size: 1000
+  log_level: "INFO"
+  log_format: "text"
+  http_bind_host: "127.0.0.1"
+  enable_metrics: false
+  metrics_port: 8080
+  enable_health_check: true
+  health_check_port: 8081
+  enable_web_ui: true
+  web_ui_port: 8082
+  enable_persistence: true
+  db_retention_days: 30
+  db_write_interval: 60
+  enable_alerts: true
+  alert_voltage_min: ""
+  alert_voltage_max: ""
+  alert_soc_min: 20.0
+  alert_cooldown: 300
 
 schema:
   monitor_host: str
-  monitor_port: int
+  monitor_hosts: str
+  monitor_port: port
   mqtt_host: str
-  mqtt_port: int
+  mqtt_port: port
   mqtt_user: str
   mqtt_pass: password
   mqtt_use_tls: bool
   mqtt_tls_ca_cert: str
-  device_id: str
+  device_id: "match(^[A-Za-z0-9_-]+$)"
   device_name: str
-  poll_c_interval: int
-  reconnect_delay: int
-  socket_timeout: int
-  mqtt_keepalive: int
+  poll_c_interval: int(1,3600)
+  reconnect_delay: int(1,300)
+  max_reconnect_delay: int(1,3600)
+  socket_timeout: int(1,300)
+  stale_timeout: int(1,3600)
+  mqtt_keepalive: int(5,3600)
+  buffer_max_size: int(10,100000)
+  log_level: "list(DEBUG|INFO|WARNING|ERROR)"
+  log_format: "list(text|json)"
+  http_bind_host: str
+  enable_metrics: bool
+  metrics_port: port
+  enable_health_check: bool
+  health_check_port: port
+  enable_web_ui: bool
+  web_ui_port: port
+  enable_persistence: bool
+  db_retention_days: int(1,3650)
+  db_write_interval: int(1,86400)
+  enable_alerts: bool
+  alert_voltage_min: str
+  alert_voltage_max: str
+  alert_soc_min: float(0,100)
+  alert_cooldown: int(0,86400)

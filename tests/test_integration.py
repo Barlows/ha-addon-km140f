@@ -1,61 +1,90 @@
-"""Integration tests for KM140F bridge with mock TCP server and MQTT broker."""
+"""Integration tests for the bridge against a mock TCP monitor."""
+
+from __future__ import annotations
 
 import socket
-import sys
 import threading
-from collections import deque
-from pathlib import Path
+import time
+from collections.abc import Callable
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "km140f"))
+from conftest import MakeConfig, StubPublisher
+from km140f_app.bridge import BridgeState, DeviceBridge
+from km140f_app.config import Config, build_device_specs
+from km140f_app.protocol import parse_line
 
-from km140f import BridgeState, parse_line
+
+def wait_until(predicate: Callable[[], bool], timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
 
 
 class MockTCPServer:
-    """Mock TCP server that simulates KM140F device."""
+    """Mock TCP server that periodically pushes :A= frames and answers :C."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 0) -> None:
-        self.host = host
-        self.port = port
+    def __init__(self) -> None:
         self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.server.bind((host, port))
-        self.server.listen(1)
-        self.port = self.server.getsockname()[1]
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(5)
+        self.port = int(self.server.getsockname()[1])
         self.running = False
         self.thread: threading.Thread | None = None
         self.received_data: list[bytes] = []
+        self.connections = 0
 
     def start(self) -> None:
         self.running = True
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
 
-    def _serve(self) -> None:
+    def _serve_connection(self, conn: socket.socket) -> None:
+        conn.settimeout(0.05)
+        last_send = 0.0
         while self.running:
-            try:
-                self.server.settimeout(1.0)
+            now = time.monotonic()
+            if now - last_send >= 0.1:
                 try:
-                    conn, _addr = self.server.accept()
-                except TimeoutError:
-                    continue
-                with conn:
-                    while self.running:
-                        try:
-                            data = conn.recv(1024)
-                            if not data:
-                                break
-                            self.received_data.append(data)
-                            # Send mock :A= response
-                            if b":C" in data:
-                                conn.sendall(b":C=12345,67890\n")
-                            elif b":A" in data:
-                                conn.sendall(b":A=1200,5000,1,120,80000,1000\n")
-                        except (OSError, ConnectionResetError):
-                            break
+                    conn.sendall(b":A=5200,10000,1,90,45000,1000\n")
+                except OSError:
+                    break
+                last_send = now
+            try:
+                data = conn.recv(1024)
+            except TimeoutError:
+                continue
             except OSError:
                 break
+            if not data:
+                break
+            self.received_data.append(data)
+            if b":C" in data:
+                try:
+                    conn.sendall(b":C=12345,67890\n")
+                except OSError:
+                    break
+            elif b":A" in data:
+                try:
+                    conn.sendall(b":A=5200,10000,1,90,45000,1000\n")
+                except OSError:
+                    break
+
+    def _serve(self) -> None:
+        self.server.settimeout(0.1)
+        while self.running:
+            try:
+                conn, _addr = self.server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            self.connections += 1
+            with conn:
+                self._serve_connection(conn)
 
     def stop(self) -> None:
         self.running = False
@@ -64,136 +93,124 @@ class MockTCPServer:
         self.server.close()
 
 
-class MockMQTTBroker:
-    """Simple mock MQTT broker for testing."""
-
-    def __init__(self, host: str = "127.0.0.1", port: int = 0) -> None:
-        self.host = host
-        self.port = port
-        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.server.bind((host, port))
-        self.server.listen(5)
-        self.port = self.server.getsockname()[1]
-        self.running = False
-        self.thread: threading.Thread | None = None
-        self.published_messages: list[bytes] = []
-
-    def start(self) -> None:
-        self.running = True
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.thread.start()
-
-    def _serve(self) -> None:
-        while self.running:
-            try:
-                self.server.settimeout(1.0)
-                try:
-                    conn, _addr = self.server.accept()
-                except TimeoutError:
-                    continue
-                with conn:
-                    while self.running:
-                        try:
-                            data = conn.recv(1024)
-                            if not data:
-                                break
-                            # Simple MQTT CONNECT response
-                            if data[0] == 0x10:  # CONNECT
-                                conn.sendall(b"\x20\x02\x00\x00")  # CONNACK
-                            # Simple MQTT PUBLISH capture
-                            elif data[0] == 0x30:  # PUBLISH
-                                self.published_messages.append(data)
-                        except (OSError, ConnectionResetError):
-                            break
-            except OSError:
-                break
-
-    def stop(self) -> None:
-        self.running = False
-        if self.thread:
-            self.thread.join(timeout=2)
-        self.server.close()
-
-
-class TestIntegration:
-    """Integration tests with mock servers."""
-
-    def test_mock_tcp_server(self) -> None:
-        """Test that mock TCP server works correctly."""
-        server = MockTCPServer()
-        server.start()
-        try:
-            # Connect and send :C command
-            sock = socket.create_connection((server.host, server.port), timeout=5)
-            sock.sendall(b":C\n")
-            response = sock.recv(1024)
-            assert b":C=" in response
-            sock.close()
-        finally:
-            server.stop()
-
-    def test_mock_mqtt_broker(self) -> None:
-        """Test that mock MQTT broker works correctly."""
-        broker = MockMQTTBroker()
-        broker.start()
-        try:
-            sock = socket.create_connection((broker.host, broker.port), timeout=5)
-            # Send MQTT CONNECT packet
-            connect_packet = b"\x10\x0c\x00\x04MQTT\x04\x02\x00\x3c\x00\x00"
-            sock.sendall(connect_packet)
-            response = sock.recv(1024)
-            assert len(response) > 0
-            sock.close()
-        finally:
-            broker.stop()
-
+class TestBridgeIntegration:
     def test_parse_line_with_mock_data(self) -> None:
-        """Test parsing with data from mock server format."""
         server = MockTCPServer()
         server.start()
         try:
-            sock = socket.create_connection((server.host, server.port), timeout=5)
-            sock.sendall(b":A\n")
+            sock = socket.create_connection(("127.0.0.1", server.port), timeout=5)
             response = sock.recv(1024).decode().strip()
+            sock.close()
             data = parse_line(response)
             assert data is not None
-            assert data["voltage"] == 12.0
-            assert data["current"] == 5.0
-            assert data["status"] == "Charging"
-            sock.close()
+            assert data["voltage"] == 52.0
+            assert data["current"] == 10.0
+            assert data["soc"] == 45.0
         finally:
             server.stop()
 
-    def test_bridge_state(self) -> None:
-        """Test BridgeState class."""
+    def test_bridge_receives_and_publishes_state(self, make_config: MakeConfig) -> None:
+        server = MockTCPServer()
+        server.start()
+        config: Config = make_config(
+            monitor_hosts=("127.0.0.1",),
+            monitor_port=server.port,
+            poll_c_interval=1,
+            reconnect_delay=1,
+            socket_timeout=1,
+            stale_timeout=5,
+        )
+        stub = StubPublisher()
+        bridge = DeviceBridge(
+            build_device_specs(config)[0],
+            config,
+            stub,  # type: ignore[arg-type]
+        )
+        bridge.start()
+        try:
+            state_topic = bridge.state_topic
+            assert wait_until(lambda: bool(stub.payloads_for(state_topic)), timeout=3)
+            payload = stub.last_json(state_topic)
+            assert payload["voltage"] == 52.0
+            assert payload["current"] == 10.0
+            assert payload["status"] == "Charging"
+            assert ("junctek_km140f/availability", "online", True) in stub.messages
+            assert wait_until(
+                lambda: (
+                    "charge_kwh"
+                    in (
+                        stub.payloads_for(state_topic)[-1]
+                        if stub.payloads_for(state_topic)
+                        else ""
+                    )
+                ),
+                timeout=3,
+            )
+            assert stub.last_json(state_topic)["charge_kwh"] == 12.345
+            # The poll command was sent to the monitor.
+            assert any(b":C" in chunk for chunk in server.received_data)
+        finally:
+            bridge.stop()
+            server.stop()
+
+    def test_bridge_publishes_availability_offline_on_disconnect(
+        self, make_config: MakeConfig
+    ) -> None:
+        server = MockTCPServer()
+        server.start()
+        config = make_config(
+            monitor_hosts=("127.0.0.1",),
+            monitor_port=server.port,
+            poll_c_interval=60,
+            reconnect_delay=1,
+            socket_timeout=1,
+            stale_timeout=5,
+        )
+        stub = StubPublisher()
+        bridge = DeviceBridge(
+            build_device_specs(config)[0],
+            config,
+            stub,  # type: ignore[arg-type]
+        )
+        bridge.start()
+        try:
+            assert wait_until(
+                lambda: bool(stub.payloads_for(bridge.state_topic)), timeout=3
+            )
+            server.running = False
+            server.stop()
+            # Trigger reconnect/error by closing existing connection.
+            assert wait_until(
+                lambda: (
+                    (
+                        bridge.availability_topic,
+                        "offline",
+                        True,
+                    )
+                    in stub.messages
+                ),
+                timeout=3,
+            )
+        finally:
+            bridge.stop()
+
+    def test_bridge_state_defaults(self) -> None:
         state = BridgeState()
         assert state.tcp_connected is False
-        assert state.mqtt_connected is False
         assert state.last_published_values == {}
         assert state.metrics["tcp_reconnects"] == 0
+        assert state.alert_state == "ok"
 
-    def test_data_buffer(self) -> None:
-        """Test data buffering."""
-        buffer: deque[dict[str, Any]] = deque(maxlen=10)
-        buffer.append({"test": "data"})
-        assert len(buffer) == 1
-        assert buffer[0]["test"] == "data"
-
-
-class TestConfigurationValidation:
-    """Test configuration validation."""
-
-    def test_validate_config_default(self) -> None:
-        """Test that default config passes validation."""
-        from km140f import validate_config
-
-        errors = validate_config()
-        assert isinstance(errors, list)
-
-    def test_validate_config_returns_list(self) -> None:
-        """Test that validate_config returns a list."""
-        from km140f import validate_config
-
-        result = validate_config()
-        assert isinstance(result, list)
+    def test_non_ascii_and_extra_unknown_frames_ignored(
+        self, make_config: MakeConfig
+    ) -> None:
+        # Ensure parse_line tolerates bytes decoded with replacement characters.
+        assert parse_line("\ufffd") is None
+        bridge = DeviceBridge(
+            build_device_specs(make_config())[0],
+            make_config(),
+            StubPublisher(),  # type: ignore[arg-type]
+        )
+        assert bridge.is_tcp_connected() is False
+        snap: dict[str, Any] = bridge.snapshot()
+        assert snap["last_data_age"] is None

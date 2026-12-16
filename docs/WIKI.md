@@ -16,7 +16,7 @@
 |--------|---------|-------------|
 | `monitor_host` | `192.168.0.204` | IP address of the KM140F WiFi module |
 | `monitor_port` | `8899` | TCP port (fixed by Junctek) |
-| `mqtt_host` | `core-mosquitto` | MQTT broker hostname |
+| `mqtt_host` | *(empty → Supervisor MQTT service)* | MQTT broker hostname |
 | `mqtt_port` | `1883` | MQTT broker port |
 
 ### Advanced Options
@@ -34,15 +34,15 @@
 Configure multiple KM140F devices:
 
 ```
-MONITOR_HOSTS="192.168.0.204,192.168.0.205"
+monitor_hosts: "192.168.0.204,192.168.0.205"
 ```
 
 ### Alert Thresholds
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `alert_voltage_min` | `10.0` | Minimum voltage threshold (V) |
-| `alert_voltage_max` | `15.0` | Maximum voltage threshold (V) |
+| `alert_voltage_min` | *(auto)* | Minimum voltage threshold (V); empty = auto-detect pack class |
+| `alert_voltage_max` | *(auto)* | Maximum voltage threshold (V); empty = auto-detect pack class |
 | `alert_soc_min` | `20.0` | Minimum state of charge threshold (%) |
 
 ## Advanced Features
@@ -53,11 +53,11 @@ When enabled, sensor data is stored in SQLite at `/data/km140f.db`. Data is reta
 
 ### Web UI
 
-Access the web interface at `http://<host>:8082/` for live data and status.
+Access the web interface at `http://<host>:8082/` for live data and status. By default it binds to `127.0.0.1` (`http_bind_host`); set `http_bind_host` to `0.0.0.0` to expose it on the LAN (no authentication).
 
 ### Prometheus Metrics
 
-Access metrics at `http://<host>:8080/metrics` for monitoring.
+Enable `enable_metrics` and access metrics at `http://<host>:8080/metrics` for monitoring.
 
 ### Health Check
 

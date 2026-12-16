@@ -1,0 +1,98 @@
+"""Tests for Home Assistant MQTT discovery payload construction."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from km140f_app.discovery import (
+    ALERT_STATE_SENSOR,
+    build_device_discovery,
+    discovery_topic,
+    legacy_alert_discovery_topic,
+    publish_discovery,
+)
+
+
+def _components(payload: dict[str, Any]) -> dict[str, Any]:
+    comps = payload["cmps"]
+    assert isinstance(comps, dict)
+    return comps
+
+
+class TestDiscoveryPayload:
+    def test_all_components_have_unique_ids(self) -> None:
+        payload = build_device_discovery("dev1", "Dev 1", "1.2.3")
+        ids = [c["unique_id"] for c in _components(payload).values()]
+        assert len(ids) == len(set(ids))
+
+    def test_alert_state_declared_once_with_dedicated_topic(self) -> None:
+        payload = build_device_discovery("dev1", "Dev 1", "1.0")
+        alert = _components(payload)["alert_state"]
+        assert alert["state_topic"] == "dev1/alert_state"
+        assert alert["unique_id"] == "dev1_alert_state"
+        assert alert["device_class"] == "enum"
+        assert alert["options"] == ["ok", "alert"]
+        # Plain string payload; no JSON value_template must be applied.
+        assert "value_template" not in alert
+
+    def test_other_components_use_unified_state_topic(self) -> None:
+        payload = build_device_discovery("dev1", "Dev 1", "1.0")
+        for uid, component in _components(payload).items():
+            if uid == "alert_state":
+                continue
+            assert component["state_topic"] == "dev1/state"
+
+    def test_set_capacity_is_diagnostic(self) -> None:
+        comps = _components(build_device_discovery("dev1", "Dev 1", "1.0"))
+        assert comps["set_capacity"]["entity_category"] == "diagnostic"
+
+    def test_live_measurements_are_not_diagnostic(self) -> None:
+        comps = _components(build_device_discovery("dev1", "Dev 1", "1.0"))
+        for uid in ("voltage", "current", "power", "soc"):
+            assert "entity_category" not in comps[uid]
+
+    def test_status_is_enum_with_options(self) -> None:
+        comps = _components(build_device_discovery("dev1", "Dev 1", "1.0"))
+        status = comps["status"]
+        assert status["device_class"] == "enum"
+        assert status["options"] == ["Charging", "Discharging"]
+
+    def test_device_info_and_availability(self) -> None:
+        payload = build_device_discovery("dev1", "Dev 1", "2.0")
+        assert payload["dev"]["identifiers"] == ["dev1"]
+        assert payload["dev"]["name"] == "Dev 1"
+        assert payload["dev"]["sw_version"] == "2.0"
+        assert payload["availability"][0]["topic"] == "dev1/availability"
+        assert payload["state_topic"] == "dev1/state"
+
+    def test_multiple_devices_have_distinct_identities(self) -> None:
+        first = build_device_discovery("battery", "Battery", "1.0")
+        second = build_device_discovery("battery_2", "Battery 2", "1.0")
+        first_ids = {c["unique_id"] for c in _components(first).values()}
+        second_ids = {c["unique_id"] for c in _components(second).values()}
+        assert first_ids.isdisjoint(second_ids)
+
+
+class TestPublishDiscovery:
+    def test_publishes_device_config_and_clears_legacy_topic(self) -> None:
+        sent: list[tuple[str, str, bool]] = []
+
+        def publish(topic: str, payload: str, retain: bool) -> bool:
+            sent.append((topic, payload, retain))
+            return True
+
+        publish_discovery(publish, "dev1", "Dev 1", "1.0")
+        assert len(sent) == 2
+        topic, payload, retain = sent[0]
+        assert topic == discovery_topic("dev1")
+        assert retain is True
+        data = json.loads(payload)
+        assert "alert_state" in data["cmps"]
+        legacy_topic, legacy_payload, legacy_retain = sent[1]
+        assert legacy_topic == legacy_alert_discovery_topic("dev1")
+        assert legacy_payload == ""
+        assert legacy_retain is True
+
+    def test_alert_sensor_definition_is_reused(self) -> None:
+        assert ALERT_STATE_SENSOR["uid"] == "alert_state"

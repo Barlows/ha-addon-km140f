@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.5.0
+
+### Bug Fixes
+- **MQTT disconnect callback fixed for paho-mqtt v2** — `on_disconnect` now uses the 5-argument VERSION2 signature (`client, userdata, disconnect_flags, reason_code, properties`). Previously every disconnect raised `TypeError` in the network thread, leaving `/health` reporting MQTT online and suppressing disconnect logs.
+- **Multi-device support now works** — each host gets its own TCP thread, state, topics, and discovery payload. Previously only the first configured host was ever contacted and all hosts shared one device ID/topic namespace.
+- **Alert State discovery collision fixed** — `alert_state` is declared exactly once in the main device discovery payload and points at its dedicated `<device_id>/alert_state` topic. The old duplicate discovery topic is cleared with an empty retained message.
+- **Alert cooldown and memory leak fixed** — alert keys are stable (`voltage_low`, `voltage_high`, `soc_low`), cooldown applies per alert, and MQTT alert state is published only when the active set changes instead of on every frame.
+- **Voltage-class latching corrected** — nominal voltage is latched after two consistent readings; thresholds are stored with the latched band and no longer drift with the current reading. Explicit min/max thresholds work independently.
+- **Unknown SOC handled** — capacity `0` now yields `soc: null` instead of `0.0`, avoiding false low-SOC alerts.
+- **Reconnect backoff resets** after a healthy data session instead of staying at the maximum delay forever.
+- **MQTT startup no longer blocks the TCP bridge** — the bridge uses `connect_async()` and paho auto-reconnect, and starts collecting data even when the broker is down initially.
+- **Thread safety** — MQTT publisher state, buffer, and per-device state are lock-protected; buffered payloads collapse to the latest value per topic.
+- **Hot reload works properly** — SIGHUP re-validates configuration and rebuilds connections; invalid configuration is rejected and the running config is kept.
+- **Persistence and fallback fixes** — SQLite handles relative paths, unwritable directories, schema migration (adds `device_id`), WAL mode, and proper connection closing; fallback file writes are now actually wired up and size-capped.
+- **HTTP hardening** — HTTP servers use `ThreadingHTTPServer`, bind to `127.0.0.1` by default (`http_bind_host`), escape HTML in the web UI, and return `Cache-Control: no-store` on JSON APIs. Prometheus counters use `_total` naming and per-device labels.
+- **Parser hardening** — invalid direction values are rejected, oversized unterminated lines are discarded, and line buffers are bounded.
+
+### New Features & Improvements
+- Modular `km140f_app` package (`config`, `protocol`, `discovery`, `bridge`, `persistence`, `http_servers`, `logging_setup`).
+- Supervisor MQTT service auto-discovery via `services: [mqtt:want]`; leave `mqtt_host` empty to use Mosquitto credentials automatically.
+- New add-on options: `monitor_hosts`, `max_reconnect_delay`, `stale_timeout`, `buffer_max_size`, `log_level`, `log_format`, `http_bind_host`, HTTP/persistence/alert toggles and ports, `db_retention_days`, `db_write_interval`, `alert_voltage_min/max`, `alert_soc_min`, `alert_cooldown`, with range-validated schemas.
+- Updated base images to `3.12-alpine3.22`, pinned `paho-mqtt==2.2.0`, added `km140f/.dockerignore`.
+- Test suite expanded from 37 tests / 36% coverage to 112 tests / 91% coverage, covering config validation, alerts, discovery, buffering, retries, persistence, HTTP endpoints, logging, and entry-point wiring.
+- CI: pinned actions to commit SHAs, merged Codecov upload into main CI, removed duplicate workflow, Snyk no longer non-gating, pinned dependency versions, fixed Dependabot pip directory, added `ruff format --check`.
+- README and add-on docs updated to match actual behaviour and options.
+
 ## 2.4.3
 
 ### Bug Fixes

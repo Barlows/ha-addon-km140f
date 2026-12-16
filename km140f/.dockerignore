@@ -1,0 +1,17 @@
+# Git / local tooling
+.git/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+__pycache__/
+*.pyc
+htmlcov/
+.coverage
+
+# Docs and tests are not needed in the image
+tests/
+*.md
+!DOCS.md
+
+# CI
+.github/

@@ -1,7 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: "pip"
-    directory: "/"
+    directory: "/km140f"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
