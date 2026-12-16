@@ -508,13 +508,17 @@ class DeviceBridge:
         now = time.monotonic()
         with self._lock:
             state = self.state
-            do_persist = now - state.last_persist_time >= self.config.db_write_interval
+            do_persist = (
+                state.last_persist_time == 0.0
+                or now - state.last_persist_time >= self.config.db_write_interval
+            )
             merged: dict[str, Any] = {}
             if do_persist:
                 state.last_persist_time = now
                 merged = {**state.last_published_values, **data}
             do_cleanup = (
-                now - state.last_cleanup_time >= self.config.db_cleanup_interval
+                state.last_cleanup_time == 0.0
+                or now - state.last_cleanup_time >= self.config.db_cleanup_interval
             )
             if do_cleanup:
                 state.last_cleanup_time = now

@@ -390,6 +390,25 @@ class TestPersistenceHook:
         assert len(persistence.inserts) == 2
         assert persistence.cleanups == [config.db_retention_days]
 
+    def test_first_sample_persists_with_fresh_monotonic_clock(
+        self, make_config: MakeConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("km140f_app.bridge.time.monotonic", lambda: 5.0)
+        config = make_config(db_write_interval=60, db_cleanup_interval=60)
+        spec = build_device_specs(config)[0]
+        persistence = FakePersistence()
+        bridge = DeviceBridge(
+            spec,
+            config,
+            StubPublisher(),  # type: ignore[arg-type]
+            persistence,  # type: ignore[arg-type]
+        )
+        bridge.state.last_persist_time = 0.0
+        bridge.state.last_cleanup_time = 0.0
+        bridge.handle_data({"voltage": 12.0, "soc": 80.0})
+        assert len(persistence.inserts) == 1
+        assert persistence.cleanups == [config.db_retention_days]
+
 
 class FakeStopEvent:
     def __init__(self) -> None:
