@@ -342,7 +342,8 @@ class DeviceBridge:
                 data = {**data, "nominal_voltage": self.state.nominal_voltage}
             now = time.monotonic()
             should_publish = (
-                now - self.state.last_heartbeat_time
+                self.state.last_heartbeat_time == 0.0
+                or now - self.state.last_heartbeat_time
                 >= self.config.throttle_heartbeat_interval
             )
             if should_publish:

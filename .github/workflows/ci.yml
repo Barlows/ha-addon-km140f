@@ -53,9 +53,7 @@ jobs:
 
       - name: Run tests with coverage
         run: |
-          pytest tests/ -v \
-            --cov=km140f --cov=km140f_app \
-            --cov-report=term-missing --cov-report=xml
+          pytest tests/ -v --cov-report=term-missing --cov-report=xml
 
       - name: Upload coverage report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
