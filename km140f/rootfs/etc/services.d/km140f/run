@@ -4,15 +4,25 @@ export MONITOR_HOST=$(bashio::config 'monitor_host')
 export MONITOR_HOSTS=$(bashio::config 'monitor_hosts')
 export MONITOR_PORT=$(bashio::config 'monitor_port')
 
+# Resolve the Supervisor-managed Mosquitto service even when mqtt_host is set
+# explicitly. Keeping these separate lets SIGHUP reload switch back to the
+# service after the saved mqtt_host option is cleared.
+if bashio::services.available 'mqtt'; then
+  export KM140F_SERVICE_MQTT_HOST="$(bashio::services 'mqtt' 'host')"
+  export KM140F_SERVICE_MQTT_PORT="$(bashio::services 'mqtt' 'port')"
+  export KM140F_SERVICE_MQTT_USER="$(bashio::services 'mqtt' 'username')"
+  export KM140F_SERVICE_MQTT_PASS="$(bashio::services 'mqtt' 'password')"
+fi
+
 # Prefer the Supervisor-managed Mosquitto service when mqtt_host is left empty,
 # so users do not have to copy credentials into the add-on options.
 MQTT_HOST=$(bashio::config 'mqtt_host')
 if [ -z "${MQTT_HOST}" ]; then
-  if bashio::services.available 'mqtt'; then
-    export MQTT_HOST=$(bashio::services 'mqtt' 'host')
-    export MQTT_PORT=$(bashio::services 'mqtt' 'port')
-    export MQTT_USER=$(bashio::services 'mqtt' 'username')
-    export MQTT_PASS=$(bashio::services 'mqtt' 'password')
+  if [ -n "${KM140F_SERVICE_MQTT_HOST:-}" ]; then
+    export MQTT_HOST="${KM140F_SERVICE_MQTT_HOST}"
+    export MQTT_PORT="${KM140F_SERVICE_MQTT_PORT:-$(bashio::config 'mqtt_port')}"
+    export MQTT_USER="${KM140F_SERVICE_MQTT_USER:-}"
+    export MQTT_PASS="${KM140F_SERVICE_MQTT_PASS:-}"
     bashio::log.info "Using Supervisor MQTT service at ${MQTT_HOST}:${MQTT_PORT}"
   else
     bashio::log.warning "MQTT service not found; falling back to configured MQTT host"

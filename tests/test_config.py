@@ -2,10 +2,149 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from pathlib import Path
 
+import pytest
 from conftest import Config
-from km140f_app.config import build_device_specs, load_config, validate_config
+from km140f_app.config import (
+    build_device_specs,
+    load_config,
+    load_runtime_environ,
+    validate_config,
+)
+
+
+class TestRuntimeEnviron:
+    def test_ha_options_override_environment_and_normalize_values(
+        self, tmp_path: Path
+    ) -> None:
+        options = tmp_path / "options.json"
+        options.write_text(
+            json.dumps(
+                {
+                    "monitor_hosts": "10.0.0.1,10.0.0.2",
+                    "monitor_port": 9000,
+                    "mqtt_use_tls": True,
+                    "enable_alerts": False,
+                    "nominal_voltage": "",
+                    "device_name": "House bank",
+                    "sw_version": "legacy-ignored",
+                }
+            ),
+            encoding="utf-8",
+        )
+        env = load_runtime_environ(
+            str(options),
+            {
+                "DEVICE_NAME": "Old name",
+                "NOMINAL_VOLTAGE": "48",
+                "MQTT_PORT": "1884",
+                "CUSTOM_VALUE": "kept",
+            },
+        )
+        assert env["DEVICE_NAME"] == "House bank"
+        assert env["MONITOR_HOSTS"] == "10.0.0.1,10.0.0.2"
+        assert env["MONITOR_PORT"] == "9000"
+        assert env["MQTT_USE_TLS"] == "true"
+        assert env["ENABLE_ALERTS"] == "false"
+        assert env["NOMINAL_VOLTAGE"] == ""
+        assert env["MQTT_PORT"] == "1884"
+        assert env["CUSTOM_VALUE"] == "kept"
+        assert "SW_VERSION" not in env
+
+        config, errors = load_config(env)
+        assert errors == []
+        assert config.device_name == "House bank"
+        assert config.monitor_hosts == ("10.0.0.1", "10.0.0.2")
+        assert config.monitor_port == 9000
+        assert config.mqtt_use_tls is True
+        assert config.enable_alerts is False
+        assert config.nominal_voltage is None
+
+    def test_missing_options_file_leaves_environment_unchanged(
+        self, tmp_path: Path
+    ) -> None:
+        env = load_runtime_environ(
+            str(tmp_path / "missing.json"), {"DEVICE_NAME": "Docker"}
+        )
+        assert env == {"DEVICE_NAME": "Docker"}
+
+    @pytest.mark.parametrize("content", ["not-json", "[]"])
+    def test_invalid_options_file_is_rejected(
+        self, tmp_path: Path, content: str
+    ) -> None:
+        options = tmp_path / "options.json"
+        options.write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError, match="options"):
+            load_runtime_environ(str(options), {})
+
+    def test_empty_mqtt_host_keeps_supervisor_service_credentials(
+        self, tmp_path: Path
+    ) -> None:
+        options = tmp_path / "options.json"
+        options.write_text(
+            json.dumps(
+                {
+                    "mqtt_host": "",
+                    "mqtt_port": 1883,
+                    "mqtt_user": "",
+                    "mqtt_pass": "",
+                }
+            ),
+            encoding="utf-8",
+        )
+        env = load_runtime_environ(
+            str(options),
+            {
+                "KM140F_SERVICE_MQTT_HOST": "core-mosquitto",
+                "KM140F_SERVICE_MQTT_PORT": "1884",
+                "KM140F_SERVICE_MQTT_USER": "service-user",
+                "KM140F_SERVICE_MQTT_PASS": "service-pass",
+                "MQTT_HOST": "core-mosquitto",
+                "MQTT_PORT": "1884",
+                "MQTT_USER": "service-user",
+                "MQTT_PASS": "service-pass",
+            },
+        )
+        assert env["MQTT_HOST"] == "core-mosquitto"
+        assert env["MQTT_PORT"] == "1884"
+        assert env["MQTT_USER"] == "service-user"
+        assert env["MQTT_PASS"] == "service-pass"
+
+    def test_explicit_mqtt_host_overrides_supervisor_service(
+        self, tmp_path: Path
+    ) -> None:
+        options = tmp_path / "options.json"
+        options.write_text(
+            json.dumps(
+                {
+                    "mqtt_host": "broker.local",
+                    "mqtt_port": 1885,
+                    "mqtt_user": "user",
+                    "mqtt_pass": "pass",
+                }
+            ),
+            encoding="utf-8",
+        )
+        env = load_runtime_environ(
+            str(options),
+            {
+                "KM140F_SERVICE_MQTT_HOST": "core-mosquitto",
+                "KM140F_SERVICE_MQTT_PORT": "1884",
+            },
+        )
+        assert env["MQTT_HOST"] == "broker.local"
+        assert env["MQTT_PORT"] == "1885"
+        assert env["MQTT_USER"] == "user"
+        assert env["MQTT_PASS"] == "pass"
+
+    def test_empty_mqtt_host_without_service_falls_back(self, tmp_path: Path) -> None:
+        options = tmp_path / "options.json"
+        options.write_text(json.dumps({"mqtt_host": ""}), encoding="utf-8")
+        env = load_runtime_environ(str(options), {})
+        assert env["MQTT_HOST"] == "core-mosquitto"
 
 
 class TestLoadConfig:

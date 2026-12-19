@@ -122,11 +122,12 @@ Supported per-device fields: `host`, `device_id`, `device_name`, `nominal_voltag
 - **Automatic voltage class detection**: Alert thresholds adapt to 12 V / 24 V / 36 V / 48 V packs; thresholds stay tied to the latched class
 - **Actionable alerts**: Stable alert keys (`voltage_low`, `voltage_high`, `soc_low`) published to MQTT, with state-change-only publishing, recovery hysteresis, chemistry-specific voltage profiles, and per-device thresholds
 - **Time-accurate alerts**: Energy (`:C=`) frames are stored in history but never clear active alerts
-- **Configuration hot-reload**: Reload config from the environment via SIGHUP (rebuilds connections; invalid config is rejected and the old one kept)
+- **Configuration hot-reload**: SIGHUP re-reads `/data/options.json` (over the process environment) and rebuilds connections; malformed/unreadable options or invalid configuration are rejected and the old configuration is kept
 - **Data persistence**: SQLite storage for historical data (`db_write_interval` downsampling, 30-day retention, automatic schema migration)
-- **Web UI**: Live dashboard at port 8082 with a voltage/SOC history graph and daily energy table (device names are HTML-escaped; binds localhost by default)
-- **CSV history export**: Download persisted history as CSV via `/api/history.csv`
-- **Shared bridge availability**: A single add-on-level availability topic plus per-device availability; both must be online for entities to be available
+- **Web UI**: Responsive dashboard at port 8082 with a telemetry card and voltage history graph per device, plus a Daily Energy table and CSV history download for each configured monitor (device names are HTML-escaped; binds localhost by default)
+- **CSV history export**: Download persisted history as CSV via `/api/history.csv`; invalid `device_id` values are rejected with `400`
+- **Shared bridge availability**: A single add-on-level availability topic plus per-device availability, both reset explicitly on MQTT connect and HA restart so stale retained `online` values cannot survive an ungraceful restart
+- **Alert-independent nominal voltage**: Detected or configured nominal voltage is published even when `enable_alerts` is `false`
 - **Docker Compose**: Easy local development with `docker-compose up`
 
 ### HTTP endpoints
@@ -161,6 +162,7 @@ Direction: `0` = discharging, `1` = charging. Values with an invalid direction a
 
 | Version | Description |
 | --- | --- |
+| [v2.6.1](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.1) | Reset retained availability on connect/HA restart, nominal voltage tracking with alerts disabled, CSV/API device_id and header hardening, `/data/options.json` SIGHUP reload, per-device web energy cards and CSV links, Docker image CI validation |
 | [v2.6.0](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.0) | Alert correctness (energy frames no longer clear alerts), MQTT newest-wins ordering, shared bridge availability and reload offline cleanup, valid-frame stale detection, battery chemistry profiles, alert hysteresis, nominal-voltage/capacity overrides, per-device config validation, diagnostics entities, history graph, per-device daily energy API with reset/window handling, CSV export, connection quality, config-aware IPv6-capable healthcheck, `bridge` split into `mqtt`/`alerts`/`manager` modules |
 | [v2.5.0](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.5.0) | Reliability overhaul: fixed paho v2 disconnect callback, working multi-device support, alert discovery/dedup fixes, voltage-class latching, reconnect backoff reset, metrics/fallback/reload fixes, HA MQTT service discovery, security hardening, modular package + 91% test coverage |
 | [v2.4.3](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.4.3) | Fix pre-commit/CI tool version drift |

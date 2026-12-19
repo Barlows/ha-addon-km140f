@@ -5,9 +5,15 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from .config import Config, build_device_specs, load_config
+from .config import (
+    Config,
+    build_device_specs,
+    load_config,
+    load_runtime_environ,
+)
 from .discovery import bridge_availability_topic, publish_discovery
 from .mqtt import MqttPublisher
 from .persistence import DataPersistence
@@ -95,7 +101,6 @@ class BridgeManager:
         with self._lock:
             bridges = list(self.bridges)
             config = self.config
-        publisher.publish(self._bridge_availability_topic(), "online", retain=True)
         for bridge in bridges:
             publish_discovery(
                 publisher.publish,
@@ -109,15 +114,23 @@ class BridgeManager:
                 bridge.spec.device_id,
                 len(_discovery_component_ids()),
             )
-            if bridge.is_tcp_connected():
-                publisher.publish(bridge.availability_topic, "online", retain=True)
+        # Reconcile every per-device availability topic before declaring the
+        # bridge online. A broker may still retain "online" from before an
+        # ungraceful restart, so disconnected monitors must be explicitly reset.
+        for bridge in bridges:
+            publisher.publish(
+                bridge.availability_topic,
+                "online" if bridge.is_tcp_connected() else "offline",
+                retain=True,
+            )
+        for bridge in bridges:
             bridge.publish_diagnostics(force=True)
+        publisher.publish(self._bridge_availability_topic(), "online", retain=True)
 
     def _on_ha_birth(self, publisher: MqttPublisher) -> None:
         with self._lock:
             bridges = list(self.bridges)
             config = self.config
-        publisher.publish(self._bridge_availability_topic(), "online", retain=True)
         for bridge in bridges:
             publish_discovery(
                 publisher.publish,
@@ -126,11 +139,23 @@ class BridgeManager:
                 config.sw_version,
                 config.device_id,
             )
-            if bridge.is_tcp_connected():
-                publisher.publish(bridge.availability_topic, "online", retain=True)
+        for bridge in bridges:
+            publisher.publish(
+                bridge.availability_topic,
+                "online" if bridge.is_tcp_connected() else "offline",
+                retain=True,
+            )
+        publisher.publish(self._bridge_availability_topic(), "online", retain=True)
 
-    def reload(self, environ: dict[str, str] | None = None) -> bool:
-        """Reload config from the environment and rebuild all connections."""
+    def reload(self, environ: Mapping[str, str] | None = None) -> bool:
+        """Reload options/environment and rebuild all connections."""
+        if environ is None:
+            try:
+                environ = load_runtime_environ()
+            except ValueError as exc:
+                log.error("Configuration error during reload: %s", exc)
+                log.error("Reload aborted; keeping existing configuration")
+                return False
         new_config, errors = load_config(environ)
         if errors:
             for error in errors:

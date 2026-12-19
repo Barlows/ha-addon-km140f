@@ -102,6 +102,7 @@ def evaluate_alerts(
     data: dict[str, Any],
     nominal_override: float | None = None,
     chemistry: str = "auto",
+    refresh_voltage_class: bool = True,
 ) -> AlertEvaluation:
     """Evaluate alerts from the measurements present in ``data``.
 
@@ -109,11 +110,18 @@ def evaluate_alerts(
     measurements are preserved, so an energy-only ``:C`` frame can never clear
     a genuine low-SOC or voltage alert. Hysteresis requires the value to recover
     past the threshold plus a margin before an alert is cleared.
+
+    ``refresh_voltage_class=False`` skips nominal-voltage latching when the
+    caller has already updated it for this frame, avoiding double-counting the
+    two-sample confirmation.
     """
     active: dict[str, str] = {}
     voltage = data.get("voltage")
     if voltage is not None:
-        update_voltage_class(state, config, float(voltage), nominal_override, chemistry)
+        if refresh_voltage_class:
+            update_voltage_class(
+                state, config, float(voltage), nominal_override, chemistry
+            )
         vmin = config.alert_voltage_min
         if vmin is None and state.nominal_voltage:
             vmin = state.volts_min

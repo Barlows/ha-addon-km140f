@@ -195,7 +195,12 @@ class DeviceBridge:
                 self._chemistry,
             )
 
-    def check_alerts(self, data: dict[str, Any]) -> list[str]:
+    def check_alerts(
+        self,
+        data: dict[str, Any],
+        *,
+        refresh_voltage_class: bool = True,
+    ) -> list[str]:
         """Evaluate thresholds and publish alert state only when it changes."""
         if not self._alert_config.enable_alerts:
             return []
@@ -208,6 +213,7 @@ class DeviceBridge:
                 data,
                 self._nominal_override,
                 self._chemistry,
+                refresh_voltage_class=refresh_voltage_class,
             )
             details_by_key = dict(
                 zip(evaluation.active_keys, evaluation.details, strict=False)
@@ -324,9 +330,11 @@ class DeviceBridge:
     def handle_data(self, data: dict[str, Any], frame_type: str | None = None) -> None:
         if frame_type is None:
             frame_type = self._frame_type(data)
+        if frame_type == "battery" and data.get("voltage") is not None:
+            self.update_voltage_class(float(data["voltage"]))
         self.publish_state(data)
         if frame_type == "battery":
-            self.check_alerts(data)
+            self.check_alerts(data, refresh_voltage_class=False)
         self._maybe_persist(data)
         self.publish_diagnostics()
 

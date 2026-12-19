@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.6.1
+
+### Bug Fixes
+- **Stale retained availability is reset after an ungraceful restart** — on every MQTT connect and Home Assistant birth, each monitor's availability is explicitly published as `online` or `offline` before the bridge availability goes `online`. A broker-retained `online` value can no longer expose stale battery readings for a monitor that has not reconnected.
+- **Nominal voltage tracking works with alerts disabled** — valid battery frames now update the detected or configured nominal voltage before publishing state, even when `enable_alerts` is false, and alert evaluation no longer double-counts the two-sample confirmation.
+- **CSV export and API device IDs are validated** — `device_id` query parameters must fully match the allowed identifier format, and HTTP header values reject CR/LF. This blocks response-header injection through `/api/history.csv` and returns `400` for invalid IDs on history, CSV, and energy endpoints.
+- **SIGHUP reload reads saved Home Assistant options** — reload now merges `/data/options.json` over the process environment, so option changes are observed without restarting the add-on. Malformed or unreadable options abort the reload and keep the running configuration. Empty `mqtt_host` settings preserve the Supervisor MQTT service credentials resolved at startup, and explicit MQTT settings still take precedence.
+- **Web UI supports multiple devices** — every configured monitor gets its own telemetry card, chart, Daily Energy table and CSV download link, with responsive layout, scrollable tables and visible keyboard focus.
+
+### Improvements
+- **CI validates the add-on image** — the pipeline now checks `docker compose config`, builds `km140f/Dockerfile`, verifies imports, scripts and healthcheck execution, then launches the image and smoke-tests the web UI.
+- Documentation and release links updated for the 2.6.1 behaviour.
+
 ## 2.6.0
 
 ### Bug Fixes

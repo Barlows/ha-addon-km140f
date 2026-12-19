@@ -18,6 +18,65 @@ DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 BATTERY_CHEMISTRIES = ("auto", "lead_acid", "agm", "gel", "lifepo4", "lithium_ion")
 
+OPTIONS_PATH = "/data/options.json"
+
+# Home Assistant add-on option names use snake_case; the bridge's configuration
+# loader uses environment variable names. Keep this mapping in sync with
+# config.yaml so SIGHUP reloads observe saved option changes.
+OPTIONS_TO_ENV: dict[str, str] = {
+    "monitor_host": "MONITOR_HOST",
+    "monitor_hosts": "MONITOR_HOSTS",
+    "monitor_port": "MONITOR_PORT",
+    "mqtt_host": "MQTT_HOST",
+    "mqtt_port": "MQTT_PORT",
+    "mqtt_user": "MQTT_USER",
+    "mqtt_pass": "MQTT_PASS",
+    "mqtt_use_tls": "MQTT_USE_TLS",
+    "mqtt_tls_ca_cert": "MQTT_TLS_CA_CERT",
+    "device_id": "DEVICE_ID",
+    "device_name": "DEVICE_NAME",
+    "poll_c_interval": "POLL_C_INTERVAL",
+    "reconnect_delay": "RECONNECT_DELAY",
+    "max_reconnect_delay": "MAX_RECONNECT_DELAY",
+    "socket_timeout": "SOCKET_TIMEOUT",
+    "stale_timeout": "STALE_TIMEOUT",
+    "mqtt_keepalive": "MQTT_KEEPALIVE",
+    "buffer_max_size": "BUFFER_MAX_SIZE",
+    "log_level": "LOG_LEVEL",
+    "log_format": "LOG_FORMAT",
+    "http_bind_host": "HTTP_BIND_HOST",
+    "enable_metrics": "ENABLE_METRICS",
+    "metrics_port": "METRICS_PORT",
+    "enable_health_check": "ENABLE_HEALTH_CHECK",
+    "health_check_port": "HEALTH_CHECK_PORT",
+    "enable_web_ui": "ENABLE_WEB_UI",
+    "web_ui_port": "WEB_UI_PORT",
+    "enable_persistence": "ENABLE_PERSISTENCE",
+    "db_retention_days": "DB_RETENTION_DAYS",
+    "db_write_interval": "DB_WRITE_INTERVAL",
+    "enable_alerts": "ENABLE_ALERTS",
+    "alert_voltage_min": "ALERT_VOLTAGE_MIN",
+    "alert_voltage_max": "ALERT_VOLTAGE_MAX",
+    "alert_soc_min": "ALERT_SOC_MIN",
+    "alert_soc_recovery": "ALERT_SOC_RECOVERY",
+    "alert_voltage_hysteresis": "ALERT_VOLTAGE_HYSTERESIS",
+    "alert_cooldown": "ALERT_COOLDOWN",
+    "battery_chemistry": "BATTERY_CHEMISTRY",
+    "nominal_voltage": "NOMINAL_VOLTAGE",
+    "battery_capacity_ah": "BATTERY_CAPACITY_AH",
+    "diagnostics_interval": "DIAGNOSTICS_INTERVAL",
+    "device_config": "DEVICE_CONFIG",
+}
+
+# Resolved at container start by the run script so option reloads can still
+# fall back to the Supervisor-managed MQTT service when mqtt_host is empty.
+SERVICE_MQTT_ENV: tuple[tuple[str, str], ...] = (
+    ("KM140F_SERVICE_MQTT_HOST", "MQTT_HOST"),
+    ("KM140F_SERVICE_MQTT_PORT", "MQTT_PORT"),
+    ("KM140F_SERVICE_MQTT_USER", "MQTT_USER"),
+    ("KM140F_SERVICE_MQTT_PASS", "MQTT_PASS"),
+)
+
 
 @dataclass(frozen=True)
 class DeviceOverride:
@@ -302,6 +361,58 @@ def build_device_specs(config: Config) -> list[DeviceSpec]:
     return specs
 
 
+def load_runtime_environ(
+    options_path: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Merge Home Assistant add-on options over the process environment.
+
+    In the add-on, options live in ``/data/options.json`` and can change while
+    the process environment stays fixed. Missing option files are expected for
+    Docker/development runs and leave the environment untouched. A present but
+    unreadable or malformed options file is an error so callers fail safely.
+    """
+    base = dict(os.environ if environ is None else environ)
+    merged = dict(base)
+    path = OPTIONS_PATH if options_path is None else options_path
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return merged
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Cannot read add-on options {path}: {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise ValueError(  # noqa: TRY004 - malformed options share one error path
+            f"Add-on options {path} must contain a JSON object"
+        )
+    for option, env_name in OPTIONS_TO_ENV.items():
+        if option not in data:
+            continue
+        value = data[option]
+        if isinstance(value, bool):
+            merged[env_name] = "true" if value else "false"
+        elif value is None:
+            merged[env_name] = ""
+        elif isinstance(value, (dict, list)):
+            merged[env_name] = json.dumps(value)
+        else:
+            merged[env_name] = str(value)
+
+    # An empty mqtt_host means "use the Supervisor MQTT service". The run
+    # script resolves its credentials into SERVICE_MQTT_ENV at startup, so do
+    # not let empty/default options overwrite those resolved values.
+    if "mqtt_host" in data and not str(data.get("mqtt_host") or "").strip():
+        if base.get("KM140F_SERVICE_MQTT_HOST", "").strip():
+            for source, target in SERVICE_MQTT_ENV:
+                if source in base:
+                    merged[target] = base[source]
+        else:
+            merged["MQTT_HOST"] = "core-mosquitto"
+    return merged
+
+
 def load_config(
     environ: Mapping[str, str] | None = None,
 ) -> tuple[Config, list[str]]:
@@ -405,7 +516,7 @@ def validate_config(config: Config) -> list[str]:
             f"MQTT_TLS_CA_CERT file does not exist: {config.mqtt_tls_ca_cert}"
         )
 
-    if not config.device_id or not DEVICE_ID_RE.match(config.device_id):
+    if not config.device_id or not DEVICE_ID_RE.fullmatch(config.device_id):
         errors.append(
             "DEVICE_ID must contain only letters, digits, '-' or '_' "
             f"(got {config.device_id!r})"
@@ -522,7 +633,7 @@ def validate_config(config: Config) -> list[str]:
             else (str(override.index) if override.index is not None else "?")
         )
         if override.device_id is not None and (
-            not override.device_id or not DEVICE_ID_RE.match(override.device_id)
+            not override.device_id or not DEVICE_ID_RE.fullmatch(override.device_id)
         ):
             errors.append(
                 f"DEVICE_CONFIG[{label}].device_id must contain only letters, "

@@ -292,6 +292,40 @@ class TestAlerts:
         assert bridge.check_alerts({"soc": 1.0}) == []
         assert stub.messages == []
 
+    def test_explicit_nominal_override_works_with_alerts_disabled(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(enable_alerts=False, nominal_voltage=24.0)
+        stub = StubPublisher()
+        bridge = self._bridge(config, stub)
+        bridge.handle_data({"voltage": 26.0, "soc": 80.0}, "battery")
+        assert bridge.state.nominal_voltage == 24.0
+        assert stub.last_json(bridge.state_topic)["nominal_voltage"] == 24.0
+        assert bridge.build_diagnostics()["nominal_voltage"] == 24.0
+        assert stub.payloads_for(bridge.alert_state_topic) == []
+
+    def test_auto_nominal_detection_works_with_alerts_disabled(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(enable_alerts=False)
+        stub = StubPublisher()
+        bridge = self._bridge(config, stub)
+        bridge.handle_data({"voltage": 52.0, "soc": 80.0}, "battery")
+        assert bridge.state.nominal_voltage == 0.0
+        bridge.handle_data({"voltage": 52.0, "soc": 80.0}, "battery")
+        assert bridge.state.nominal_voltage == 48.0
+        assert stub.last_json(bridge.state_topic)["nominal_voltage"] == 48.0
+        assert bridge.build_diagnostics()["nominal_voltage"] == 48.0
+
+    def test_battery_frame_latches_nominal_once_after_two_frames(
+        self, make_config: MakeConfig
+    ) -> None:
+        bridge = self._bridge(make_config(), StubPublisher())
+        bridge.handle_data({"voltage": 52.0, "soc": 80.0}, "battery")
+        assert bridge.state.nominal_voltage == 0.0
+        bridge.handle_data({"voltage": 52.0, "soc": 80.0}, "battery")
+        assert bridge.state.nominal_voltage == 48.0
+
     def test_voltage_class_latches_after_two_observations(
         self, make_config: MakeConfig
     ) -> None:
@@ -480,15 +514,45 @@ class TestManager:
         topics = [topic for topic, _payload, _retain in stub.messages]
         assert "homeassistant/device/battery/config" in topics
         assert "homeassistant/device/battery_2/config" in topics
-        assert "battery/availability" in topics
-        assert "battery_2/availability" not in topics
-        # HA birth republishes discovery and availability for connected devices.
+        assert ("battery/availability", "online", True) in stub.messages
+        assert ("battery_2/availability", "offline", True) in stub.messages
+        assert stub.messages[-1] == ("battery/bridge/availability", "online", True)
+        # HA birth republishes discovery and reconciles both devices, including
+        # resetting an offline device, before declaring the bridge online.
         stub.messages.clear()
         manager._on_ha_birth(stub)  # type: ignore[arg-type]
         topics = [topic for topic, _payload, _retain in stub.messages]
         assert "homeassistant/device/battery/config" in topics
         assert "homeassistant/device/battery_2/config" in topics
-        assert "battery/availability" in topics
+        assert ("battery/availability", "online", True) in stub.messages
+        assert ("battery_2/availability", "offline", True) in stub.messages
+        assert stub.messages[-1] == ("battery/bridge/availability", "online", True)
+
+    def test_mqtt_connect_resets_stale_device_availability_before_bridge_online(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(
+            monitor_hosts=("10.0.0.1", "10.0.0.2"),
+            device_id="battery",
+        )
+        manager = BridgeManager(config)
+        stub = StubPublisher()
+        bridges = [
+            DeviceBridge(spec, config, stub)  # type: ignore[arg-type]
+            for spec in build_device_specs(config)
+        ]
+        bridges[0].state.tcp_connected = True
+        bridges[1].state.tcp_connected = False
+        manager.bridges = bridges
+        manager._on_mqtt_connected(stub)  # type: ignore[arg-type]
+        availability_messages = [
+            message for message in stub.messages if message[0].endswith("/availability")
+        ]
+        assert availability_messages == [
+            ("battery/availability", "online", True),
+            ("battery_2/availability", "offline", True),
+            ("battery/bridge/availability", "online", True),
+        ]
 
     def test_snapshot_reports_health_and_metrics(self, make_config: MakeConfig) -> None:
         config = make_config()
@@ -532,6 +596,29 @@ class TestManager:
             manager.reload({"DEVICE_NAME": "Updated", "MONITOR_PORT": "8899"}) is True
         )
         assert manager.config.device_name == "Updated"
+
+    def test_reload_without_environ_reads_ha_options(
+        self, make_config: MakeConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manager = BridgeManager(make_config(device_name="Original"))
+        monkeypatch.setattr(
+            "km140f_app.manager.load_runtime_environ",
+            lambda: {"DEVICE_NAME": "From HA options", "MONITOR_PORT": "8899"},
+        )
+        assert manager.reload() is True
+        assert manager.config.device_name == "From HA options"
+
+    def test_reload_fails_safely_when_options_cannot_be_read(
+        self, make_config: MakeConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manager = BridgeManager(make_config(device_name="Original"))
+
+        def fail() -> dict[str, str]:
+            raise ValueError("bad /data/options.json")
+
+        monkeypatch.setattr("km140f_app.manager.load_runtime_environ", fail)
+        assert manager.reload() is False
+        assert manager.config.device_name == "Original"
 
     def test_reload_marks_old_bridge_and_availability_offline(
         self, make_config: MakeConfig

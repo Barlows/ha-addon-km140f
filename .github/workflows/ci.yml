@@ -68,3 +68,64 @@ jobs:
           files: ./coverage.xml
           flags: unittests
           name: codecov-umbrella
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Validate Compose configuration
+        run: docker compose config --quiet
+
+      - name: Build add-on image
+        run: docker build --build-arg BUILD_VERSION=ci -t km140f:ci km140f
+
+      - name: Smoke-test add-on image
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/sh km140f:ci -n /etc/services.d/km140f/run
+          docker run --rm --entrypoint python3 km140f:ci -c '
+          import sys
+          sys.path.insert(0, "/")
+          import km140f_app.alerts
+          import km140f_app.bridge
+          import km140f_app.config
+          import km140f_app.http_servers
+          import km140f_app.manager
+          import km140f_app.mqtt
+          import km140f_app.persistence
+          config, errors = km140f_app.config.load_config(
+              {"MONITOR_HOST": "127.0.0.1"}
+          )
+          assert errors == [] and config.monitor_host == "127.0.0.1"
+          '
+          docker run --rm --entrypoint /usr/local/bin/km140f-healthcheck \
+            -e ENABLE_HEALTH_CHECK=false km140f:ci
+
+          docker run -d --name km140f-ci \
+            --entrypoint python3 \
+            -e MONITOR_HOST=127.0.0.1 -e MQTT_HOST=127.0.0.1 \
+            -e ENABLE_PERSISTENCE=false -e ENABLE_METRICS=false \
+            -e ENABLE_WEB_UI=true -e WEB_UI_PORT=18082 \
+            -e HTTP_BIND_HOST=0.0.0.0 -e HEALTH_CHECK_PORT=18081 \
+            -e RECONNECT_DELAY=1 -e MAX_RECONNECT_DELAY=2 \
+            km140f:ci /km140f.py
+          trap 'docker logs km140f-ci || true; docker rm -f km140f-ci || true' EXIT
+
+          for _ in $(seq 1 20); do
+            if docker exec km140f-ci python3 -c '
+          import urllib.request
+          urllib.request.urlopen("http://127.0.0.1:18082/", timeout=2).read()
+          ' 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec km140f-ci python3 -c '
+          import urllib.request
+          body = urllib.request.urlopen(
+              "http://127.0.0.1:18082/", timeout=2
+          ).read().decode()
+          assert "Daily Energy" in body
+          print("Add-on image smoke test passed")
+          '

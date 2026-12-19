@@ -14,7 +14,7 @@ import threading
 from typing import Any
 
 from km140f_app.bridge import BridgeManager
-from km140f_app.config import load_config
+from km140f_app.config import Config, load_config, load_runtime_environ
 from km140f_app.http_servers import (
     HealthCheckHandler,
     ManagedHTTPServer,
@@ -28,7 +28,13 @@ log = logging.getLogger("km140f")
 
 
 def main() -> None:
-    config, errors = load_config()
+    try:
+        environment = load_runtime_environ()
+    except ValueError as exc:
+        config = Config()
+        errors = [str(exc)]
+    else:
+        config, errors = load_config(environment)
     setup_logging(config.log_level, config.log_format)
 
     log.info("Starting Junctek KM140F TCP to MQTT bridge")

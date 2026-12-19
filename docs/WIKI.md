@@ -53,7 +53,7 @@ When enabled, sensor data is stored in SQLite at `/data/km140f.db`. Data is reta
 
 ### Web UI
 
-Access the web interface at `http://<host>:8082/` for live data and status. By default it binds to `127.0.0.1` (`http_bind_host`); set `http_bind_host` to `0.0.0.0` to expose it on the LAN (no authentication).
+Access the web interface at `http://<host>:8082/` for live data and status. Each configured device has its own telemetry card, history graph, Daily Energy table and CSV history link. By default the UI binds to `127.0.0.1` (`http_bind_host`); set `http_bind_host` to `0.0.0.0` to expose it on the LAN (no authentication).
 
 ### Prometheus Metrics
 
@@ -62,6 +62,10 @@ Enable `enable_metrics` and access metrics at `http://<host>:8080/metrics` for m
 ### Health Check
 
 Access health status at `http://<host>:8081/health`.
+
+### Reloading Configuration
+
+Send `SIGHUP` to the add-on to re-read `/data/options.json` and rebuild connections. Invalid or malformed options are rejected and the running configuration is kept. Detected or configured nominal voltage is still published when alerts are disabled, and retained availability is reset on MQTT connect and Home Assistant restart.
 
 ## Troubleshooting
 

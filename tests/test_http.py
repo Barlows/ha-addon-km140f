@@ -208,6 +208,29 @@ class TestWebUIHandler:
             server.shutdown()
             server.server_close()
 
+    def test_invalid_device_id_rejected_without_header_injection(
+        self, make_config: MakeConfig
+    ) -> None:
+        fixture = ManagerFixture(make_config())
+        server, _thread, port = _start(fixture.manager, WebUIHandler)
+        try:
+            injected = "x%0d%0aX-Injected:%20yes"
+            for path in (
+                f"/api/history?device_id={injected}",
+                f"/api/history.csv?device_id={injected}",
+                f"/api/energy?days=7&device_id={injected}",
+                "/api/history.csv?device_id=bad%2Fid",
+                "/api/history.csv?device_id=good%0A",
+            ):
+                status, body, headers = _get(f"http://127.0.0.1:{port}{path}")
+                assert status == 400
+                assert json.loads(body) == {"error": "invalid device_id"}
+                assert "X-Injected" not in headers
+                assert "Content-Disposition" not in headers
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_api_energy_daily_statistics(
         self, make_config: MakeConfig, tmp_path: Path
     ) -> None:
@@ -255,6 +278,43 @@ class TestWebUIHandler:
             assert "Daily Energy" in body
             assert "/api/history.csv" in body
             assert "Connection quality" in body
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_index_renders_energy_card_and_csv_link_per_device(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(
+            monitor_hosts=("10.0.0.1", "10.0.0.2"),
+            device_name="Bank",
+        )
+        fixture = ManagerFixture(config)
+        bridges = []
+        for index, spec in enumerate(build_device_specs(config)):
+            bridge = DeviceBridge(
+                spec,
+                config,
+                fixture.publisher,  # type: ignore[arg-type]
+            )
+            bridge.state.tcp_connected = True
+            bridge.state.last_published_values = {
+                "voltage": 12.3 + index,
+                "soc": 55.0,
+            }
+            bridges.append(bridge)
+        fixture.manager.bridges = bridges
+        server, _thread, port = _start(fixture.manager, WebUIHandler)
+        try:
+            status, body, _headers = _get(f"http://127.0.0.1:{port}/")
+            assert status == 200
+            assert body.count('class="card energy-card"') == 2
+            assert 'id="energy-body-0"' in body
+            assert 'id="energy-body-1"' in body
+            assert 'href="/api/history.csv?device_id=junctek_km140f"' in body
+            assert 'href="/api/history.csv?device_id=junctek_km140f_2"' in body
+            assert 'const devices = ["junctek_km140f", "junctek_km140f_2"];' in body
+            assert "Bank 2" in body
         finally:
             server.shutdown()
             server.server_close()
