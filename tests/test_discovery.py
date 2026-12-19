@@ -37,11 +37,18 @@ class TestDiscoveryPayload:
         assert "value_template" not in alert
 
     def test_other_components_use_unified_state_topic(self) -> None:
+        from km140f_app.discovery import DIAGNOSTIC_SENSORS
+
         payload = build_device_discovery("dev1", "Dev 1", "1.0")
+        diagnostic_ids = {sensor["uid"] for sensor in DIAGNOSTIC_SENSORS}
         for uid, component in _components(payload).items():
             if uid == "alert_state":
                 continue
-            assert component["state_topic"] == "dev1/state"
+            if uid in diagnostic_ids:
+                assert component["state_topic"] == "dev1/diagnostics"
+                assert component["entity_category"] == "diagnostic"
+            else:
+                assert component["state_topic"] == "dev1/state"
 
     def test_set_capacity_is_diagnostic(self) -> None:
         comps = _components(build_device_discovery("dev1", "Dev 1", "1.0"))
@@ -63,7 +70,11 @@ class TestDiscoveryPayload:
         assert payload["dev"]["identifiers"] == ["dev1"]
         assert payload["dev"]["name"] == "Dev 1"
         assert payload["dev"]["sw_version"] == "2.0"
-        assert payload["availability"][0]["topic"] == "dev1/availability"
+        topics = [entry["topic"] for entry in payload["availability"]]
+        assert topics == [
+            "dev1/bridge/availability",
+            "dev1/availability",
+        ]
         assert payload["state_topic"] == "dev1/state"
 
     def test_multiple_devices_have_distinct_identities(self) -> None:
@@ -72,6 +83,26 @@ class TestDiscoveryPayload:
         first_ids = {c["unique_id"] for c in _components(first).values()}
         second_ids = {c["unique_id"] for c in _components(second).values()}
         assert first_ids.isdisjoint(second_ids)
+
+    def test_diagnostic_entities_present(self) -> None:
+        from km140f_app.discovery import DIAGNOSTIC_SENSORS
+
+        comps = _components(build_device_discovery("dev1", "Dev 1", "1.0"))
+        for sensor in DIAGNOSTIC_SENSORS:
+            component = comps[sensor["uid"]]
+            assert component["state_topic"] == "dev1/diagnostics"
+            assert component["entity_category"] == "diagnostic"
+            assert component["unique_id"] == f"dev1_{sensor['uid']}"
+
+    def test_shared_bridge_availability_topic_for_secondary_devices(self) -> None:
+        payload = build_device_discovery(
+            "battery_2", "Battery 2", "1.0", bridge_device_id="battery"
+        )
+        topics = [entry["topic"] for entry in payload["availability"]]
+        assert topics == [
+            "battery/bridge/availability",
+            "battery_2/availability",
+        ]
 
 
 class TestPublishDiscovery:

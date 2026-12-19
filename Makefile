@@ -1,4 +1,4 @@
-.PHONY: install test lint typecheck format clean docker-build
+.PHONY: install test lint format-check typecheck format clean docker-build
 
 RUFF_VERSION ?= 0.16.9
 MYPY_VERSION ?= 1.19.1
@@ -10,8 +10,11 @@ install:
 test:
 	python -m pytest tests/ -v
 
-lint:
+lint: format-check
 	ruff check .
+
+format-check:
+	ruff format --check .
 
 format:
 	ruff format .

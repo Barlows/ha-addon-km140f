@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Mapping
@@ -15,14 +16,36 @@ LOG_FORMATS = ("text", "json")
 # MQTT topic segments and client IDs must not contain wildcards or separators.
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
+BATTERY_CHEMISTRIES = ("auto", "lead_acid", "agm", "gel", "lifepo4", "lithium_ion")
+
+
+@dataclass(frozen=True)
+class DeviceOverride:
+    """Optional per-monitor overrides, keyed by host or configured index."""
+
+    host: str = ""
+    index: int | None = None
+    device_id: str | None = None
+    device_name: str | None = None
+    nominal_voltage: float | None = None
+    battery_chemistry: str | None = None
+    capacity_ah: float | None = None
+    alert_soc_min: float | None = None
+    alert_soc_recovery: float | None = None
+
 
 @dataclass(frozen=True)
 class DeviceSpec:
-    """Identity and network location of a single monitor."""
+    """Identity, network location, and battery profile of a single monitor."""
 
     host: str
     device_id: str
     device_name: str
+    nominal_voltage: float | None = None
+    battery_chemistry: str | None = None
+    capacity_ah: float | None = None
+    alert_soc_min: float | None = None
+    alert_soc_recovery: float | None = None
 
 
 @dataclass(frozen=True)
@@ -72,7 +95,16 @@ class Config:
     alert_voltage_min: float | None = None
     alert_voltage_max: float | None = None
     alert_soc_min: float = 20.0
+    alert_soc_recovery: float = 25.0
+    alert_voltage_hysteresis: float = 0.2
     alert_cooldown: int = 300
+
+    battery_chemistry: str = "auto"
+    nominal_voltage: float | None = None
+    battery_capacity_ah: float | None = None
+    device_overrides: tuple[DeviceOverride, ...] = ()
+
+    diagnostics_interval: int = 30
 
     log_level: str = "INFO"
     log_format: str = "text"
@@ -145,15 +177,98 @@ def _parse_hosts(env: Mapping[str, str]) -> tuple[str, ...]:
     return tuple(unique)
 
 
+def _parse_device_overrides(
+    env: Mapping[str, str], errors: list[str]
+) -> tuple[DeviceOverride, ...]:
+    """Parse the optional ``DEVICE_CONFIG`` JSON per-monitor overrides."""
+    raw = env.get("DEVICE_CONFIG", "").strip()
+    if not raw:
+        return ()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        errors.append(f"DEVICE_CONFIG must be valid JSON: {exc.msg}")
+        return ()
+
+    entries: list[tuple[str, int | None, Mapping[str, object]]] = []
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if not isinstance(value, dict):
+                errors.append(f"DEVICE_CONFIG[{key!r}] must be an object")
+                continue
+            index = int(key) if str(key).isdigit() else None
+            entries.append((str(key), index, value))
+    elif isinstance(data, list):
+        for index, value in enumerate(data):
+            if not isinstance(value, dict):
+                errors.append(f"DEVICE_CONFIG[{index}] must be an object")
+                continue
+            host = str(value.get("host", ""))
+            entries.append((host, index if not host else None, value))
+    else:
+        errors.append("DEVICE_CONFIG must be a JSON object or array")
+        return ()
+
+    def opt_float(section: Mapping[str, object], key: str, name: str) -> float | None:
+        raw_value = section.get(name)
+        if raw_value is None or raw_value == "":
+            return None
+        try:
+            return float(str(raw_value))
+        except ValueError:
+            errors.append(f"DEVICE_CONFIG[{key!r}].{name} must be a number")
+            return None
+
+    def opt_str(section: Mapping[str, object], name: str) -> str | None:
+        raw_value = section.get(name)
+        if raw_value is None:
+            return None
+        return str(raw_value).strip()
+
+    overrides: list[DeviceOverride] = []
+    for key, index, value in entries:
+        host = str(value.get("host", key)).strip()
+        chemistry = opt_str(value, "battery_chemistry")
+        if chemistry == "":
+            chemistry = None
+        if chemistry is not None:
+            chemistry = chemistry.lower()
+            if chemistry not in BATTERY_CHEMISTRIES:
+                errors.append(
+                    f"DEVICE_CONFIG[{key!r}].battery_chemistry must be one of "
+                    f"{', '.join(BATTERY_CHEMISTRIES)}"
+                )
+                chemistry = None
+
+        overrides.append(
+            DeviceOverride(
+                host=host,
+                index=index,
+                device_id=opt_str(value, "device_id"),
+                device_name=opt_str(value, "device_name"),
+                nominal_voltage=opt_float(value, key, "nominal_voltage"),
+                battery_chemistry=chemistry,
+                capacity_ah=opt_float(value, key, "capacity_ah"),
+                alert_soc_min=opt_float(value, key, "alert_soc_min"),
+                alert_soc_recovery=opt_float(value, key, "alert_soc_recovery"),
+            )
+        )
+    return tuple(overrides)
+
+
 def build_device_specs(config: Config) -> list[DeviceSpec]:
     """Create one DeviceSpec per configured monitor host.
 
     The first monitor keeps the configured device ID and name; additional
     monitors get stable numeric suffixes so their MQTT topics and entities do
-    not collide.
+    not collide. Per-monitor overrides from ``DEVICE_CONFIG`` are applied by
+    host first, then by configured index.
     """
+    by_host = {o.host: o for o in config.device_overrides if o.host}
+    by_index = {o.index: o for o in config.device_overrides if o.index is not None}
     specs: list[DeviceSpec] = []
     for index, host in enumerate(config.monitor_hosts):
+        override = by_host.get(host) or by_index.get(index)
         if index == 0:
             device_id = config.device_id
             device_name = config.device_name
@@ -161,8 +276,28 @@ def build_device_specs(config: Config) -> list[DeviceSpec]:
             suffix = index + 1
             device_id = f"{config.device_id}_{suffix}"
             device_name = f"{config.device_name} {suffix}"
+        if override is not None:
+            device_id = override.device_id or device_id
+            device_name = override.device_name or device_name
         specs.append(
-            DeviceSpec(host=host, device_id=device_id, device_name=device_name)
+            DeviceSpec(
+                host=host,
+                device_id=device_id,
+                device_name=device_name,
+                nominal_voltage=(
+                    override.nominal_voltage if override is not None else None
+                ),
+                battery_chemistry=(
+                    override.battery_chemistry if override is not None else None
+                ),
+                capacity_ah=(override.capacity_ah if override is not None else None),
+                alert_soc_min=(
+                    override.alert_soc_min if override is not None else None
+                ),
+                alert_soc_recovery=(
+                    override.alert_soc_recovery if override is not None else None
+                ),
+            )
         )
     return specs
 
@@ -181,6 +316,7 @@ def load_config(
 
     monitor_hosts = _parse_hosts(env)
     sw_version = (env.get("BUILD_VERSION") or env.get("SW_VERSION") or "dev").strip()
+    battery_chemistry = env.get("BATTERY_CHEMISTRY", "auto").strip().lower()
 
     config = Config(
         monitor_hosts=monitor_hosts,
@@ -224,7 +360,16 @@ def load_config(
         alert_voltage_min=_env_optional_float(env, "ALERT_VOLTAGE_MIN", errors),
         alert_voltage_max=_env_optional_float(env, "ALERT_VOLTAGE_MAX", errors),
         alert_soc_min=_env_float(env, "ALERT_SOC_MIN", 20.0, errors),
+        alert_soc_recovery=_env_float(env, "ALERT_SOC_RECOVERY", 25.0, errors),
+        alert_voltage_hysteresis=_env_float(
+            env, "ALERT_VOLTAGE_HYSTERESIS", 0.2, errors
+        ),
         alert_cooldown=_env_int(env, "ALERT_COOLDOWN", 300, errors),
+        battery_chemistry=battery_chemistry,
+        nominal_voltage=_env_optional_float(env, "NOMINAL_VOLTAGE", errors),
+        battery_capacity_ah=_env_optional_float(env, "BATTERY_CAPACITY_AH", errors),
+        device_overrides=_parse_device_overrides(env, errors),
+        diagnostics_interval=_env_int(env, "DIAGNOSTICS_INTERVAL", 30, errors),
         log_level=env.get("LOG_LEVEL", "INFO").strip().upper(),
         log_format=env.get("LOG_FORMAT", "text").strip().lower(),
     )
@@ -330,6 +475,16 @@ def validate_config(config: Config) -> list[str]:
         errors.append(
             f"ALERT_SOC_MIN must be between 0 and 100, got {config.alert_soc_min}"
         )
+    if not (0.0 <= config.alert_soc_recovery <= 100.0):
+        errors.append(
+            "ALERT_SOC_RECOVERY must be between 0 and 100, "
+            f"got {config.alert_soc_recovery}"
+        )
+    if config.alert_voltage_hysteresis < 0:
+        errors.append(
+            "ALERT_VOLTAGE_HYSTERESIS cannot be negative, "
+            f"got {config.alert_voltage_hysteresis}"
+        )
     if config.alert_cooldown < 0:
         errors.append(f"ALERT_COOLDOWN cannot be negative, got {config.alert_cooldown}")
     if (
@@ -345,6 +500,62 @@ def validate_config(config: Config) -> list[str]:
         errors.append("ALERT_VOLTAGE_MIN cannot be negative")
     if config.alert_voltage_max is not None and config.alert_voltage_max < 0:
         errors.append("ALERT_VOLTAGE_MAX cannot be negative")
+
+    if config.battery_chemistry not in BATTERY_CHEMISTRIES:
+        errors.append(
+            f"BATTERY_CHEMISTRY must be one of {', '.join(BATTERY_CHEMISTRIES)}, "
+            f"got {config.battery_chemistry!r}"
+        )
+    if config.nominal_voltage is not None and config.nominal_voltage <= 0:
+        errors.append("NOMINAL_VOLTAGE must be greater than 0")
+    if config.battery_capacity_ah is not None and config.battery_capacity_ah <= 0:
+        errors.append("BATTERY_CAPACITY_AH must be greater than 0")
+    if config.diagnostics_interval < 1:
+        errors.append(
+            f"DIAGNOSTICS_INTERVAL must be at least 1 second, "
+            f"got {config.diagnostics_interval}"
+        )
+    for override in config.device_overrides:
+        label = (
+            repr(override.host)
+            if override.host
+            else (str(override.index) if override.index is not None else "?")
+        )
+        if override.device_id is not None and (
+            not override.device_id or not DEVICE_ID_RE.match(override.device_id)
+        ):
+            errors.append(
+                f"DEVICE_CONFIG[{label}].device_id must contain only letters, "
+                f"digits, '-' or '_' (got {override.device_id!r})"
+            )
+        if override.device_name is not None and not override.device_name:
+            errors.append(f"DEVICE_CONFIG[{label}].device_name cannot be empty")
+        if override.nominal_voltage is not None and override.nominal_voltage <= 0:
+            errors.append(f"DEVICE_CONFIG[{label}].nominal_voltage must be > 0")
+        if (
+            override.battery_chemistry is not None
+            and override.battery_chemistry not in BATTERY_CHEMISTRIES
+        ):
+            errors.append(f"DEVICE_CONFIG[{label}].battery_chemistry is invalid")
+        if override.capacity_ah is not None and override.capacity_ah <= 0:
+            errors.append(f"DEVICE_CONFIG[{label}].capacity_ah must be > 0")
+        if override.alert_soc_min is not None and not (
+            0.0 <= override.alert_soc_min <= 100.0
+        ):
+            errors.append(f"DEVICE_CONFIG[{label}].alert_soc_min must be 0-100")
+        if override.alert_soc_recovery is not None and not (
+            0.0 <= override.alert_soc_recovery <= 100.0
+        ):
+            errors.append(f"DEVICE_CONFIG[{label}].alert_soc_recovery must be 0-100")
+
+    seen_device_ids: set[str] = set()
+    for spec in build_device_specs(config):
+        if spec.device_id in seen_device_ids:
+            errors.append(
+                f"Effective device_id {spec.device_id!r} is used by multiple "
+                "monitors; assign unique device_id overrides"
+            )
+        seen_device_ids.add(spec.device_id)
 
     if config.log_level not in LOG_LEVELS:
         errors.append(

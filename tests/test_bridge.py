@@ -532,3 +532,203 @@ class TestManager:
             manager.reload({"DEVICE_NAME": "Updated", "MONITOR_PORT": "8899"}) is True
         )
         assert manager.config.device_name == "Updated"
+
+    def test_reload_marks_old_bridge_and_availability_offline(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(
+            monitor_hosts=("10.0.0.1",),
+            device_id="battery",
+        )
+        manager = BridgeManager(config)
+        stub = StubPublisher()
+        bridge = DeviceBridge(
+            build_device_specs(config)[0],
+            config,
+            stub,  # type: ignore[arg-type]
+        )
+        bridge.state.tcp_connected = True
+        manager.bridges = [bridge]
+        manager.publisher = stub  # type: ignore[assignment]
+        assert (
+            manager.reload({"DEVICE_ID": "new_battery", "MONITOR_HOST": "10.0.0.2"})
+            is True
+        )
+        assert manager.config.device_id == "new_battery"
+        assert manager.bridges == []
+        assert stub.connected is False
+        assert ("battery/availability", "offline", True) in stub.messages
+        assert ("battery/bridge/availability", "offline", True) in stub.messages
+
+
+class TestMqttOrdering:
+    def test_publish_success_discards_older_buffered_value(
+        self, make_config: MakeConfig
+    ) -> None:
+        client = FakeClient()
+        publisher = MqttPublisher(make_config(), client=cast(Any, client))
+        assert publisher.publish("t/state", "old", retain=True) is False
+        publisher._connected = True
+        assert publisher.publish("t/state", "new", retain=True) is True
+        assert client.published == [("t/state", "new", True)]
+        assert publisher.snapshot()["buffer_size"] == 0
+        # Flushing does not resurrect the superseded payload.
+        publisher.flush()
+        assert client.published == [("t/state", "new", True)]
+
+    def test_bridge_will_uses_bridge_availability_topic(
+        self, make_config: MakeConfig
+    ) -> None:
+        from km140f_app.mqtt import build_mqtt_client
+
+        config = make_config(device_id="battery")
+        client = build_mqtt_client(config)
+        assert client._will_topic == b"battery/bridge/availability"
+        assert client._will_payload == b"offline"
+        assert client._will_retain is True
+
+
+class TestAlertCorrectness:
+    def _bridge(self, config: Config, publisher: StubPublisher) -> DeviceBridge:
+        return DeviceBridge(
+            build_device_specs(config)[0],
+            config,
+            publisher,  # type: ignore[arg-type]
+        )
+
+    def test_energy_frame_does_not_clear_battery_alerts(
+        self, make_config: MakeConfig
+    ) -> None:
+        bridge = self._bridge(make_config(alert_soc_min=20.0), StubPublisher())
+        bridge.handle_data({"voltage": 52.0, "soc": 15.0}, "battery")
+        assert bridge.state.alert_state == "alert"
+        assert "soc_low" in bridge.state.active_alerts
+        bridge.handle_data({"charge_kwh": 1.5, "discharge_kwh": 2.5}, "energy")
+        assert bridge.state.alert_state == "alert"
+        assert "soc_low" in bridge.state.active_alerts
+        bridge.handle_data({"voltage": 52.0, "soc": 90.0}, "battery")
+        assert bridge.state.alert_state == "ok"
+        assert bridge.state.active_alerts == []
+
+    def test_soc_hysteresis_requires_recovery_threshold(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(alert_soc_min=20.0, alert_soc_recovery=25.0)
+        bridge = self._bridge(config, StubPublisher())
+        assert bridge.check_alerts({"soc": 15.0}) == ["soc_low"]
+        assert bridge.check_alerts({"soc": 21.0}) == ["soc_low"]
+        assert bridge.check_alerts({"soc": 24.9}) == ["soc_low"]
+        assert bridge.check_alerts({"soc": 25.0}) == []
+
+    def test_voltage_hysteresis_requires_recovery_margin(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(
+            alert_voltage_min=11.0,
+            alert_voltage_max=14.5,
+            alert_voltage_hysteresis=0.5,
+        )
+        bridge = self._bridge(config, StubPublisher())
+        assert bridge.check_alerts({"voltage": 10.8}) == ["voltage_low"]
+        assert bridge.check_alerts({"voltage": 11.2}) == ["voltage_low"]
+        assert bridge.check_alerts({"voltage": 11.5}) == []
+
+    def test_lifepo4_chemistry_and_nominal_override(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(battery_chemistry="lifepo4", nominal_voltage=12.0)
+        bridge = self._bridge(config, StubPublisher())
+        bridge.update_voltage_class(12.8)
+        assert bridge.state.nominal_voltage == 12.0
+        assert (bridge.state.volts_min, bridge.state.volts_max) == (10.0, 14.6)
+        assert bridge.check_alerts({"voltage": 9.9}) == ["voltage_low"]
+        assert bridge.check_alerts({"voltage": 14.7}) == ["voltage_high"]
+
+    def test_per_device_override_changes_alert_thresholds(
+        self, make_config: MakeConfig
+    ) -> None:
+        from km140f_app.config import DeviceOverride
+
+        config = make_config(
+            monitor_hosts=("10.0.0.1", "10.0.0.2"),
+            alert_soc_min=20.0,
+            alert_soc_recovery=25.0,
+            device_overrides=(
+                DeviceOverride(
+                    host="10.0.0.2",
+                    device_name="Second",
+                    alert_soc_min=30.0,
+                    alert_soc_recovery=35.0,
+                    nominal_voltage=24.0,
+                    battery_chemistry="lifepo4",
+                ),
+            ),
+        )
+        specs = build_device_specs(config)
+        stub = StubPublisher()
+        bridge = DeviceBridge(specs[1], config, stub)  # type: ignore[arg-type]
+        assert bridge.snapshot()["battery_chemistry"] == "lifepo4"
+        assert bridge.check_alerts({"voltage": 26.0, "soc": 28.0}) == ["soc_low"]
+        assert bridge.check_alerts({"voltage": 26.0, "soc": 34.0}) == ["soc_low"]
+        assert bridge.check_alerts({"voltage": 26.0, "soc": 36.0}) == []
+        assert bridge.state.nominal_voltage == 24.0
+        assert (bridge.state.volts_min, bridge.state.volts_max) == (20.0, 29.2)
+
+    def test_diagnostics_payload_and_connection_quality(
+        self, make_config: MakeConfig
+    ) -> None:
+        stub = StubPublisher()
+        bridge = self._bridge(make_config(), stub)
+        bridge.state.tcp_connected = True
+        bridge.state.metrics["frames_received"] = 9
+        bridge.state.metrics["frames_invalid"] = 1
+        bridge.publish_diagnostics(force=True)
+        payload = stub.last_json(bridge.diagnostics_topic)
+        assert payload["monitor_connected"] == 1
+        assert payload["connection_quality"] == 90.0
+        assert payload["frames_received"] == 9
+        assert payload["frames_invalid"] == 1
+        assert payload["database_available"] == 0
+        assert bridge.snapshot()["connection_quality"] == 90.0
+
+    def test_diagnostics_interval_throttles_publishing(
+        self, make_config: MakeConfig
+    ) -> None:
+        stub = StubPublisher()
+        bridge = self._bridge(make_config(diagnostics_interval=30), stub)
+        bridge.publish_diagnostics()
+        bridge.publish_diagnostics()
+        assert len(stub.payloads_for(bridge.diagnostics_topic)) == 1
+        bridge.publish_diagnostics(force=True)
+        assert len(stub.payloads_for(bridge.diagnostics_topic)) == 2
+
+
+class TestBridgeAvailability:
+    def test_manager_publishes_bridge_online_and_offline(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(
+            monitor_hosts=("10.0.0.1", "10.0.0.2"),
+            device_id="battery",
+        )
+        manager = BridgeManager(config)
+        stub = StubPublisher()
+        bridges = [
+            DeviceBridge(spec, config, stub)  # type: ignore[arg-type]
+            for spec in build_device_specs(config)
+        ]
+        manager.bridges = bridges
+        manager._on_mqtt_connected(stub)  # type: ignore[arg-type]
+        topics = [topic for topic, _payload, _retain in stub.messages]
+        assert "battery/bridge/availability" in topics
+        assert "battery/diagnostics" in topics
+        assert "battery_2/diagnostics" in topics
+        manager.publisher = stub  # type: ignore[assignment]
+        manager.shutdown()
+        assert (
+            "battery/bridge/availability",
+            "offline",
+            True,
+        ) in stub.messages
+        assert ("battery/availability", "offline", True) in stub.messages
+        assert ("battery_2/availability", "offline", True) in stub.messages

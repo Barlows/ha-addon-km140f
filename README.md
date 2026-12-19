@@ -60,10 +60,25 @@ The add-on connects to the monitor over TCP, parses the push data stream (`:A=` 
 | `alert_voltage_min` | *(empty)* | Explicit low-voltage alert threshold (V). Leave empty to use auto-detected pack voltage class |
 | `alert_voltage_max` | *(empty)* | Explicit high-voltage alert threshold (V). May be set independently of `alert_voltage_min` |
 | `alert_soc_min` | `20.0` | Low state-of-charge alert threshold (%) |
+| `alert_soc_recovery` | `25.0` | SOC (%) the battery must recover to before the low-SOC alert clears (hysteresis) |
+| `alert_voltage_hysteresis` | `0.2` | Voltage margin (V) before a low/high-voltage alert clears |
 | `alert_cooldown` | `300` | Seconds between repeated alert log entries |
+| `battery_chemistry` | `auto` | `auto`, `lead_acid`, `agm`, `gel`, `lifepo4`, or `lithium_ion` — selects voltage threshold profile |
+| `nominal_voltage` | *(empty)* | Override the nominal pack voltage (e.g. `12.8` or `24`) instead of auto-detecting |
+| `battery_capacity_ah` | *(empty)* | Optional battery capacity (Ah) metadata included in diagnostics and fallback snapshots |
+| `diagnostics_interval` | `30` | Seconds between retained diagnostic payloads on `<device_id>/diagnostics` |
+| `device_config` | *(empty)* | JSON per-device overrides (keyed by host or index; see below) |
 | ~~`sw_version`~~ | — | *Removed in v2.3.1 — now derived from the add-on version automatically* |
 
 Additional environment-only options for Docker/development use: `db_path`, `db_cleanup_interval`, `fallback_file_path` (default `/data/km140f_fallback.jsonl`), `fallback_max_bytes`, `throttle_heartbeat_interval`, `http_bind_host`.
+
+`device_config` accepts a JSON object keyed by monitor host (or numeric index) or a JSON array, e.g.:
+
+```json
+{"10.0.0.2": {"device_name": "House bank", "nominal_voltage": 24, "battery_chemistry": "lifepo4", "capacity_ah": 200, "alert_soc_min": 30, "alert_soc_recovery": 35}}
+```
+
+Supported per-device fields: `host`, `device_id`, `device_name`, `nominal_voltage`, `battery_chemistry`, `capacity_ah`, `alert_soc_min`, `alert_soc_recovery`.
 
 ---
 
@@ -83,6 +98,7 @@ Additional environment-only options for Docker/development use: `db_path`, `db_c
 | Total Energy Charged | kWh | cumulative, from `:C=` |
 | Total Energy Discharged | kWh | cumulative, from `:C=` |
 | Status | enum | `Charging` or `Discharging` |
+| Monitor Connected, Last Valid Reading Age, Connection Quality, TCP Reconnects, Frames Received/Invalid, Last Error | diagnostics | Published to retained `<device_id>/diagnostics` topic |
 
 ---
 
@@ -90,12 +106,12 @@ Additional environment-only options for Docker/development use: `db_path`, `db_c
 
 - **Automatic discovery**: Sensors are created automatically via a single MQTT device-discovery message per device
 - **Recovers after HA restart**: Re-publishes discovery on the Home Assistant birth message
-- **Staleness watchdog**: Automatically reconnects if no data is received for `stale_timeout` seconds
+- **Staleness watchdog**: Automatically reconnects if no valid battery (`:A=`) data is received for `stale_timeout` seconds; malformed or energy-only traffic does not mask a dead sensor
 - **Exponential backoff**: Reconnection delay increases gradually up to `max_reconnect_delay`, and resets after a healthy data session
 - **MQTT TLS support**: Optional TLS encryption for secure MQTT connections
 - **Robust parsing**: Handles `\r\n` line endings, extra fields, malformed data, and oversized unterminated lines
 - **Clean shutdown**: Publishes offline status on SIGTERM/SIGINT and disconnects MQTT cleanly
-- **Latest-value buffering**: While MQTT is down, the latest payload per topic is buffered and flushed on reconnect (bounded buffer)
+- **Latest-value buffering**: While MQTT is down, the latest payload per topic is buffered and flushed on reconnect (bounded buffer); successful publishes never get overwritten by older buffered values
 - **Fallback file**: If MQTT publishing fails, state snapshots are appended to a size-capped JSONL fallback file
 - **Health check endpoint**: HTTP endpoint at `/health` (port 8081) with per-device connection state
 - **Prometheus metrics**: Metrics at `/metrics` (port 8080, enable with `enable_metrics`)
@@ -104,10 +120,13 @@ Additional environment-only options for Docker/development use: `db_path`, `db_c
 - **Configuration validation**: Validates all options at startup with helpful errors; invalid env values are reported before exiting
 - **Docker healthcheck**: `HEALTHCHECK` instruction in Dockerfile
 - **Automatic voltage class detection**: Alert thresholds adapt to 12 V / 24 V / 36 V / 48 V packs; thresholds stay tied to the latched class
-- **Actionable alerts**: Stable alert keys (`voltage_low`, `voltage_high`, `soc_low`) published to MQTT, with state-change-only publishing
+- **Actionable alerts**: Stable alert keys (`voltage_low`, `voltage_high`, `soc_low`) published to MQTT, with state-change-only publishing, recovery hysteresis, chemistry-specific voltage profiles, and per-device thresholds
+- **Time-accurate alerts**: Energy (`:C=`) frames are stored in history but never clear active alerts
 - **Configuration hot-reload**: Reload config from the environment via SIGHUP (rebuilds connections; invalid config is rejected and the old one kept)
 - **Data persistence**: SQLite storage for historical data (`db_write_interval` downsampling, 30-day retention, automatic schema migration)
-- **Web UI**: Simple web interface at port 8082 for live data (device names are HTML-escaped; binds localhost by default)
+- **Web UI**: Live dashboard at port 8082 with a voltage/SOC history graph and daily energy table (device names are HTML-escaped; binds localhost by default)
+- **CSV history export**: Download persisted history as CSV via `/api/history.csv`
+- **Shared bridge availability**: A single add-on-level availability topic plus per-device availability; both must be online for entities to be available
 - **Docker Compose**: Easy local development with `docker-compose up`
 
 ### HTTP endpoints
@@ -119,6 +138,9 @@ All HTTP servers bind to `http_bind_host` (`127.0.0.1` by default) and have no a
 - `GET /` (port 8082) — live dashboard
 - `GET /api/data` (port 8082) — latest published values keyed by device ID
 - `GET /api/history?limit=100&device_id=<id>` (port 8082) — recent persisted rows (requires persistence enabled)
+- `GET /api/history.csv?limit=100&device_id=<id>` (port 8082) — CSV export of persisted history
+- `GET /api/energy?days=7&device_id=<id>` (port 8082) — daily charged/discharged kWh aggregated per device from cumulative totals (local calendar days, counter-reset safe)
+- `GET /api/data`, `GET /` (port 8082) — live data snapshot and dashboard including diagnostics/connection quality
 
 ---
 
@@ -139,6 +161,7 @@ Direction: `0` = discharging, `1` = charging. Values with an invalid direction a
 
 | Version | Description |
 | --- | --- |
+| [v2.6.0](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.0) | Alert correctness (energy frames no longer clear alerts), MQTT newest-wins ordering, shared bridge availability and reload offline cleanup, valid-frame stale detection, battery chemistry profiles, alert hysteresis, nominal-voltage/capacity overrides, per-device config validation, diagnostics entities, history graph, per-device daily energy API with reset/window handling, CSV export, connection quality, config-aware IPv6-capable healthcheck, `bridge` split into `mqtt`/`alerts`/`manager` modules, Docker build CI |
 | [v2.5.0](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.5.0) | Reliability overhaul: fixed paho v2 disconnect callback, working multi-device support, alert discovery/dedup fixes, voltage-class latching, reconnect backoff reset, metrics/fallback/reload fixes, HA MQTT service discovery, security hardening, modular package + 91% test coverage |
 | [v2.4.3](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.4.3) | Fix pre-commit/CI tool version drift |
 | [v2.4.2](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.4.2) | Mypy fixes in tests and CI coverage alignment |

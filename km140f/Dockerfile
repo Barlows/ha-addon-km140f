@@ -21,8 +21,10 @@ COPY rootfs /
 
 # Set permissions
 RUN chmod +x /etc/services.d/km140f/run \
- && chmod +x /etc/services.d/km140f/finish
+ && chmod +x /etc/services.d/km140f/finish \
+ && chmod +x /usr/local/bin/km140f-healthcheck
 
-# Docker healthcheck
+# Docker healthcheck. The script reads /data/options.json (with env fallbacks)
+# so a custom health_check_port or disabled health check is respected.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=5)" || exit 1
+    CMD /usr/local/bin/km140f-healthcheck

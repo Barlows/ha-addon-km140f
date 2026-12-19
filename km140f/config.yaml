@@ -1,6 +1,6 @@
 name: "Junctek KM140F"
 description: "TCP→MQTT bridge for Junctek KM140F battery monitor via WiFi module"
-version: "2.5.0"
+version: "2.6.0"
 slug: "km140f"
 url: "https://github.com/Barlows/ha-addon-km140f"
 arch:
@@ -52,7 +52,14 @@ options:
   alert_voltage_min: ""
   alert_voltage_max: ""
   alert_soc_min: 20.0
+  alert_soc_recovery: 25.0
+  alert_voltage_hysteresis: 0.2
   alert_cooldown: 300
+  battery_chemistry: "auto"
+  nominal_voltage: ""
+  battery_capacity_ah: ""
+  diagnostics_interval: 30
+  device_config: ""
 
 schema:
   monitor_host: str
@@ -89,4 +96,11 @@ schema:
   alert_voltage_min: str
   alert_voltage_max: str
   alert_soc_min: float(0,100)
+  alert_soc_recovery: float(0,100)
+  alert_voltage_hysteresis: float(0,100)
   alert_cooldown: int(0,86400)
+  battery_chemistry: "list(auto|lead_acid|agm|gel|lifepo4|lithium_ion)"
+  nominal_voltage: str
+  battery_capacity_ah: str
+  diagnostics_interval: int(1,86400)
+  device_config: str

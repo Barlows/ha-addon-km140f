@@ -92,6 +92,148 @@ class TestLoadConfig:
         assert config.alert_voltage_min == 11.0
         assert config.alert_voltage_max is None
 
+    def test_battery_profile_and_hysteresis_options(self) -> None:
+        config, errors = load_config(
+            {
+                "BATTERY_CHEMISTRY": "LiFePO4",
+                "NOMINAL_VOLTAGE": "12.8",
+                "BATTERY_CAPACITY_AH": "280",
+                "ALERT_SOC_MIN": "20",
+                "ALERT_SOC_RECOVERY": "28",
+                "ALERT_VOLTAGE_HYSTERESIS": "0.5",
+                "DIAGNOSTICS_INTERVAL": "15",
+            }
+        )
+        assert errors == []
+        assert config.battery_chemistry == "lifepo4"
+        assert config.nominal_voltage == 12.8
+        assert config.battery_capacity_ah == 280.0
+        assert config.alert_soc_recovery == 28.0
+        assert config.alert_voltage_hysteresis == 0.5
+        assert config.diagnostics_interval == 15
+
+    def test_device_overrides_parsed_from_json(self) -> None:
+        import json
+
+        config, errors = load_config(
+            {
+                "MONITOR_HOSTS": "10.0.0.1,10.0.0.2",
+                "DEVICE_CONFIG": json.dumps(
+                    {
+                        "10.0.0.2": {
+                            "device_name": "House bank",
+                            "nominal_voltage": 24,
+                            "battery_chemistry": "lifepo4",
+                            "capacity_ah": 200,
+                            "alert_soc_min": 30,
+                            "alert_soc_recovery": 35,
+                        }
+                    }
+                ),
+            }
+        )
+        assert errors == []
+        specs = build_device_specs(config)
+        assert specs[1].device_name == "House bank"
+        assert specs[1].nominal_voltage == 24.0
+        assert specs[1].battery_chemistry == "lifepo4"
+        assert specs[1].capacity_ah == 200.0
+        assert specs[1].alert_soc_min == 30.0
+        assert specs[1].alert_soc_recovery == 35.0
+
+    def test_device_overrides_as_list_by_index(self) -> None:
+        import json
+
+        config, errors = load_config(
+            {
+                "MONITOR_HOSTS": "10.0.0.1,10.0.0.2",
+                "DEVICE_CONFIG": json.dumps(
+                    [
+                        {"device_name": "First"},
+                        {"device_name": "Second", "nominal_voltage": 48},
+                    ]
+                ),
+            }
+        )
+        assert errors == []
+        specs = build_device_specs(config)
+        assert [spec.device_name for spec in specs] == ["First", "Second"]
+        assert specs[1].nominal_voltage == 48.0
+
+    def test_invalid_device_config_is_reported(self) -> None:
+        _config, errors = load_config(
+            {
+                "DEVICE_CONFIG": "{not-json",
+                "BATTERY_CHEMISTRY": "unobtainium",
+                "NOMINAL_VOLTAGE": "0",
+                "ALERT_SOC_RECOVERY": "150",
+                "ALERT_VOLTAGE_HYSTERESIS": "-1",
+                "DIAGNOSTICS_INTERVAL": "0",
+            }
+        )
+        assert any("DEVICE_CONFIG" in e for e in errors)
+        assert any("BATTERY_CHEMISTRY" in e for e in errors)
+        assert any("NOMINAL_VOLTAGE" in e for e in errors)
+        assert any("ALERT_SOC_RECOVERY" in e for e in errors)
+        assert any("ALERT_VOLTAGE_HYSTERESIS" in e for e in errors)
+        assert any("DIAGNOSTICS_INTERVAL" in e for e in errors)
+
+    def test_invalid_device_override_fields_are_reported(self) -> None:
+        import json
+
+        _config, errors = load_config(
+            {
+                "DEVICE_CONFIG": json.dumps(
+                    {
+                        "10.0.0.1": {
+                            "nominal_voltage": "not-a-number",
+                            "battery_chemistry": "plasma",
+                            "alert_soc_min": 101,
+                            "alert_soc_recovery": -1,
+                        }
+                    }
+                )
+            }
+        )
+        assert any("nominal_voltage" in e for e in errors)
+        assert any("battery_chemistry" in e for e in errors)
+        assert any("alert_soc_min" in e for e in errors)
+        assert any("alert_soc_recovery" in e for e in errors)
+
+    def test_invalid_override_identity_and_capacity_are_reported(self) -> None:
+        import json
+
+        _config, errors = load_config(
+            {
+                "MONITOR_HOSTS": "10.0.0.1,10.0.0.2",
+                "DEVICE_CONFIG": json.dumps(
+                    {
+                        "10.0.0.1": {
+                            "device_id": "bad/id",
+                            "device_name": "",
+                            "capacity_ah": 0,
+                        }
+                    }
+                ),
+            }
+        )
+        assert any("device_id" in e and "bad/id" in e for e in errors)
+        assert any("device_name" in e for e in errors)
+        assert any("capacity_ah" in e for e in errors)
+
+    def test_duplicate_effective_device_ids_are_reported(self) -> None:
+        import json
+
+        _config, errors = load_config(
+            {
+                "MONITOR_HOSTS": "10.0.0.1,10.0.0.2",
+                "DEVICE_CONFIG": json.dumps(
+                    {"10.0.0.2": {"device_id": "junctek_km140f"}}
+                ),
+            }
+        )
+        assert any("junctek_km140f" in e and "multiple monitors" in e for e in errors)
+
 
 class TestValidation:
     def base(self) -> Config:

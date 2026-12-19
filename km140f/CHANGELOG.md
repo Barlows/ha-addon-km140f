@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.6.0
+
+### Bug Fixes
+- **Energy frames no longer clear active battery alerts** — alerts are evaluated only from the measurements present in a frame. A `:C=` frame no longer clears `soc_low` or voltage alerts; low-voltage alert hysteresis is applied on recovery.
+- **Older buffered MQTT values can no longer overwrite newer publishes** — a successful publish removes any buffered entry for that topic, preserving newest-wins ordering.
+- **Staleness detection ignores malformed and energy-only traffic** — the offline watchdog refreshes only on valid battery (`:A=`) frames, so a stream of unparseable data or `:C=` lines cannot mask a dead sensor.
+- **Multi-device availability fixed** — the add-on publishes a bridge-level Last Will topic (`<base_device_id>/bridge/availability`) referenced by every monitor's discovery payload alongside its own availability topic, so HA entities become unavailable when the add-on stops, even for secondary devices. Configuration reloads also publish retained offline messages for replaced devices and the previous bridge availability topic.
+- **Daily energy history corrected** — charged/discharged deltas are computed per device from consecutive cumulative readings, seeded by each device's last reading before the window, in local calendar days. This stops counters from different monitors being mixed, restores the first day's baseline and ignores counter resets instead of reporting negative or inflated totals.
+- **Per-device override validation** — invalid effective device IDs, empty device names, non-positive `capacity_ah` values and duplicate effective device IDs across monitors are rejected.
+- **Docker healthcheck now uses the configured ports and host** — the healthcheck script reads `/data/options.json` (with env fallbacks), brackets IPv6 literals and is skipped when `enable_health_check` is disabled.
+- **CI and Makefile parity** — `make lint` now runs `ruff format --check`, matching CI, and CI also checks the service script syntax and builds the add-on Docker image.
+
+### New Features & Improvements
+- **Battery chemistry profiles** (`battery_chemistry`: `auto`, `lead_acid`, `agm`, `gel`, `lifepo4`, `lithium_ion`) with chemistry-specific voltage thresholds, plus explicit `nominal_voltage` and `battery_capacity_ah` overrides.
+- **Alert hysteresis** via `alert_soc_recovery` and `alert_voltage_hysteresis`; SOC recovery uses `max(alert_soc_min, alert_soc_recovery)`.
+- **Per-device configuration** via `device_config` JSON (host/index or list) for names, IDs, nominal voltage, chemistry, capacity and alert thresholds.
+- **MQTT diagnostic entities** published to retained `<device_id>/diagnostics` at `diagnostics_interval` (monitor connected, valid reading age, connection quality, reconnects, frame counters, last error).
+- **History graph and daily energy statistics** in the web UI, with new endpoints `GET /api/history.csv` and `GET /api/energy?days=N`; energy is aggregated per device from cumulative `charge_kwh`/`discharge_kwh` totals by local day (optionally filtered by `device_id`).
+- **Connection quality metric** exposed in health/diagnostics and Prometheus metrics.
+- **Health/metrics expanded** with per-device connection quality, frame counters and valid-data age.
+- **Package split** — `bridge.py` split into `bridge`, `mqtt`, `alerts`, `state`, and `manager` modules; `protocol.parse_frame()` added while keeping backwards-compatible exports.
+- **Tests expanded** from 113 to 151, coverage 92%, covering alert correctness, MQTT ordering, bridge availability and reload cleanup, config override validation, CSV/energy APIs including resets/window baselines, energy-only staleness, IPv6/config-aware healthcheck behaviour and diagnostics.
+- README updated with new options, entities, features, endpoints and release notes.
+
 ## 2.5.0
 
 ### Bug Fixes

@@ -126,6 +126,103 @@ ALERT_STATE_SENSOR: dict[str, Any] = {
     "options": ["ok", "alert"],
 }
 
+# Diagnostic entities read from the dedicated <device_id>/diagnostics JSON
+# topic. They expose operational information that was previously only visible
+# in the add-on log or Prometheus output.
+DIAGNOSTIC_SENSORS: list[dict[str, Any]] = [
+    {
+        "uid": "monitor_connected",
+        "name": "Monitor Connected",
+        "key": "monitor_connected",
+        "icon": "mdi:lan-connect",
+        "precision": 0,
+    },
+    {
+        "uid": "last_valid_reading_age",
+        "name": "Last Valid Reading Age",
+        "key": "last_valid_reading_age",
+        "unit": "s",
+        "device_class": "duration",
+        "state_class": "measurement",
+        "icon": "mdi:timer-outline",
+        "precision": 1,
+    },
+    {
+        "uid": "connection_quality",
+        "name": "Connection Quality",
+        "key": "connection_quality",
+        "unit": "%",
+        "state_class": "measurement",
+        "icon": "mdi:signal",
+        "precision": 1,
+    },
+    {
+        "uid": "tcp_reconnects",
+        "name": "TCP Reconnects",
+        "key": "tcp_reconnects",
+        "state_class": "total_increasing",
+        "icon": "mdi:lan-disconnect",
+        "precision": 0,
+    },
+    {
+        "uid": "frames_received",
+        "name": "Frames Received",
+        "key": "frames_received",
+        "state_class": "total_increasing",
+        "icon": "mdi:counter",
+        "precision": 0,
+    },
+    {
+        "uid": "frames_invalid",
+        "name": "Invalid Frames",
+        "key": "frames_invalid",
+        "state_class": "total_increasing",
+        "icon": "mdi:alert-octagon-outline",
+        "precision": 0,
+    },
+    {
+        "uid": "mqtt_reconnects",
+        "name": "MQTT Reconnects",
+        "key": "mqtt_reconnects",
+        "state_class": "total_increasing",
+        "icon": "mdi:lan-pending",
+        "precision": 0,
+    },
+    {
+        "uid": "buffered_messages",
+        "name": "Buffered Messages",
+        "key": "buffered_messages",
+        "state_class": "measurement",
+        "icon": "mdi:email-multiple-outline",
+        "precision": 0,
+    },
+    {
+        "uid": "dropped_messages",
+        "name": "Dropped Messages",
+        "key": "dropped_messages",
+        "state_class": "total_increasing",
+        "icon": "mdi:email-remove-outline",
+        "precision": 0,
+    },
+    {
+        "uid": "database_available",
+        "name": "Database Available",
+        "key": "database_available",
+        "icon": "mdi:database-check-outline",
+        "precision": 0,
+    },
+    {
+        "uid": "uptime",
+        "name": "Add-on Uptime",
+        "key": "uptime",
+        "unit": "s",
+        "device_class": "duration",
+        "state_class": "total_increasing",
+        "icon": "mdi:clock-outline",
+        "precision": 0,
+    },
+]
+
 HA_STATUS_TOPIC = "homeassistant/status"
 
 
@@ -133,8 +230,17 @@ def state_topic(device_id: str) -> str:
     return f"{device_id}/state"
 
 
+def diagnostics_topic(device_id: str) -> str:
+    return f"{device_id}/diagnostics"
+
+
 def availability_topic(device_id: str) -> str:
     return f"{device_id}/availability"
+
+
+def bridge_availability_topic(device_id: str) -> str:
+    """Add-on-wide availability topic used by the MQTT Last Will."""
+    return f"{device_id}/bridge/availability"
 
 
 def alert_state_topic(device_id: str) -> str:
@@ -186,9 +292,16 @@ def build_component(
 
 
 def build_device_discovery(
-    device_id: str, device_name: str, sw_version: str
+    device_id: str,
+    device_name: str,
+    sw_version: str,
+    bridge_device_id: str | None = None,
 ) -> dict[str, Any]:
-    """Build the single device discovery payload covering all entities."""
+    """Build the single device discovery payload covering all entities.
+
+    ``bridge_device_id`` selects the add-on-wide availability topic. It is
+    shared by every monitor so the single MQTT Last Will covers them all.
+    """
     device_info = {
         "identifiers": [device_id],
         "name": device_name,
@@ -208,6 +321,12 @@ def build_device_discovery(
     for sensor in TEXT_SENSORS:
         components[sensor["uid"]] = build_component(sensor, device_id)
 
+    for sensor in DIAGNOSTIC_SENSORS:
+        component = build_component(sensor, device_id)
+        component["state_topic"] = diagnostics_topic(device_id)
+        component["entity_category"] = "diagnostic"
+        components[sensor["uid"]] = component
+
     # Alert State reads its dedicated retained topic rather than the throttled
     # sensor JSON stream, and is declared exactly once.
     alert_component = dict(ALERT_STATE_SENSOR)
@@ -223,12 +342,18 @@ def build_device_discovery(
         "cmps": components,
         "state_topic": state_topic(device_id),
         "qos": 1,
+        # Both the add-on (Last Will) and the individual monitor must be online.
         "availability": [
+            {
+                "topic": bridge_availability_topic(bridge_device_id or device_id),
+                "payload_available": "online",
+                "payload_not_available": "offline",
+            },
             {
                 "topic": availability_topic(device_id),
                 "payload_available": "online",
                 "payload_not_available": "offline",
-            }
+            },
         ],
     }
 
@@ -238,9 +363,12 @@ def publish_discovery(
     device_id: str,
     device_name: str,
     sw_version: str,
+    bridge_device_id: str | None = None,
 ) -> None:
     """Publish device discovery and clear the legacy duplicate alert config."""
-    payload = build_device_discovery(device_id, device_name, sw_version)
+    payload = build_device_discovery(
+        device_id, device_name, sw_version, bridge_device_id
+    )
     publish(discovery_topic(device_id), json.dumps(payload), True)
     # Remove the duplicate config left behind by older versions. Publishing an
     # empty retained payload deletes the retained discovery message in HA.

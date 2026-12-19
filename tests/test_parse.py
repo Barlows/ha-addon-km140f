@@ -8,6 +8,7 @@ from km140f_app.protocol import (
     extract_lines,
     parse_a,
     parse_c,
+    parse_frame,
     parse_line,
 )
 
@@ -127,6 +128,28 @@ class TestParseLine:
         assert dropped is False
         result = parse_line(lines[0].decode().strip())
         assert result is not None
+
+
+class TestParseFrame:
+    def test_battery_frame_type(self) -> None:
+        parsed = parse_frame(":A=1200,5000,1,120,80000,1000")
+        assert parsed is not None
+        frame_type, data = parsed
+        assert frame_type == "battery"
+        assert data["voltage"] == 12.0
+
+    def test_energy_frame_type(self) -> None:
+        parsed = parse_frame(":C=12345,67890")
+        assert parsed is not None
+        frame_type, data = parsed
+        assert frame_type == "energy"
+        assert data["charge_kwh"] == 12.345
+
+    def test_malformed_a_frame_returns_none(self) -> None:
+        assert parse_frame(":A=bad,values") is None
+
+    def test_unknown_line_returns_none(self) -> None:
+        assert parse_frame(":X=1,2") is None
 
 
 class TestExtractLines:

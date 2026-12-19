@@ -49,6 +49,9 @@ class StubPublisher:
         self.metrics["messages_published"] += 1
         return True
 
+    def stop(self) -> None:
+        self.connected = False
+
     def snapshot(self) -> dict[str, Any]:
         return {
             "connected": self.connected,

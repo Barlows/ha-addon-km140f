@@ -55,7 +55,14 @@ export ENABLE_ALERTS=$(bashio::config 'enable_alerts')
 export ALERT_VOLTAGE_MIN=$(bashio::config 'alert_voltage_min')
 export ALERT_VOLTAGE_MAX=$(bashio::config 'alert_voltage_max')
 export ALERT_SOC_MIN=$(bashio::config 'alert_soc_min')
+export ALERT_SOC_RECOVERY=$(bashio::config 'alert_soc_recovery')
+export ALERT_VOLTAGE_HYSTERESIS=$(bashio::config 'alert_voltage_hysteresis')
 export ALERT_COOLDOWN=$(bashio::config 'alert_cooldown')
+export BATTERY_CHEMISTRY=$(bashio::config 'battery_chemistry')
+export NOMINAL_VOLTAGE=$(bashio::config 'nominal_voltage')
+export BATTERY_CAPACITY_AH=$(bashio::config 'battery_capacity_ah')
+export DIAGNOSTICS_INTERVAL=$(bashio::config 'diagnostics_interval')
+export DEVICE_CONFIG=$(bashio::config 'device_config')
 
 bashio::log.info "Starting Junctek KM140F bridge → ${MONITOR_HOST}:${MONITOR_PORT}"
 

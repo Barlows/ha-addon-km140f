@@ -125,18 +125,31 @@ def parse_c(fields: list[str]) -> dict[str, Any] | None:
         return None
 
 
-def parse_line(line: str) -> dict[str, Any] | None:
+def parse_frame(line: str) -> tuple[str, dict[str, Any]] | None:
+    """Parse a line and return ``(frame_type, data)``, or None if unknown.
+
+    ``frame_type`` is ``"battery"`` for ``:A=`` frames and ``"energy"`` for
+    ``:C=`` frames. Callers use it to evaluate alerts only against the
+    measurements a frame actually contains.
+    """
     line = line.strip()
     if not line:
         return None
 
     if line.startswith(":A="):
         fields = line[3:].rstrip(",").split(",")
-        return parse_a(fields)
+        data = parse_a(fields)
+        return ("battery", data) if data is not None else None
 
     if line.startswith(":C="):
         fields = line[3:].rstrip(",").split(",")
-        return parse_c(fields)
+        data = parse_c(fields)
+        return ("energy", data) if data is not None else None
 
     log.debug("Ignoring line: %r", line)
     return None
+
+
+def parse_line(line: str) -> dict[str, Any] | None:
+    parsed = parse_frame(line)
+    return parsed[1] if parsed is not None else None

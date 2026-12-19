@@ -68,6 +68,8 @@ class TestHealthHandler:
             assert data["healthy"] is True
             assert data["mqtt_connected"] is True
             assert data["devices"]["junctek_km140f"]["tcp_connected"] is True
+            assert data["devices"]["junctek_km140f"]["connection_quality"] == 100.0
+            assert "last_valid_data_age" in data["devices"]["junctek_km140f"]
             assert headers["Cache-Control"] == "no-store"
 
             fixture.bridge.state.tcp_connected = False
@@ -170,6 +172,93 @@ class TestWebUIHandler:
             server.shutdown()
             server.server_close()
 
+    def test_api_history_csv_export(
+        self, make_config: MakeConfig, tmp_path: Path
+    ) -> None:
+        fixture = ManagerFixture(make_config())
+        persistence = DataPersistence(str(tmp_path / "history.db"))
+        persistence.insert({"voltage": 12.4, "soc": 66.0}, device_id="junctek_km140f")
+        fixture.manager.persistence = persistence
+        server, _thread, port = _start(fixture.manager, WebUIHandler)
+        try:
+            status, body, headers = _get(
+                f"http://127.0.0.1:{port}/api/history.csv?device_id=junctek_km140f"
+            )
+            assert status == 200
+            assert "text/csv" in headers["Content-Type"]
+            assert "attachment" in headers["Content-Disposition"]
+            lines = body.strip().splitlines()
+            assert lines[0].startswith("id,timestamp,device_id,voltage")
+            assert "junctek_km140f" in lines[1]
+            assert "12.4" in lines[1]
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_api_history_csv_without_persistence(self, make_config: MakeConfig) -> None:
+        fixture = ManagerFixture(make_config())
+        server, _thread, port = _start(fixture.manager, WebUIHandler)
+        try:
+            status, body, headers = _get(f"http://127.0.0.1:{port}/api/history.csv")
+            assert status == 200
+            assert "text/csv" in headers["Content-Type"]
+            assert body.strip().startswith("id,timestamp,device_id")
+            assert len(body.strip().splitlines()) == 1
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_api_energy_daily_statistics(
+        self, make_config: MakeConfig, tmp_path: Path
+    ) -> None:
+        fixture = ManagerFixture(make_config())
+        persistence = DataPersistence(str(tmp_path / "energy.db"))
+        persistence.insert(
+            {"charge_kwh": 10.0, "discharge_kwh": 5.0},
+            device_id="junctek_km140f",
+        )
+        persistence.insert(
+            {"charge_kwh": 12.5, "discharge_kwh": 6.0},
+            device_id="junctek_km140f",
+        )
+        fixture.manager.persistence = persistence
+        server, _thread, port = _start(fixture.manager, WebUIHandler)
+        try:
+            status, body, _headers = _get(
+                f"http://127.0.0.1:{port}/api/energy?days=7&device_id=junctek_km140f"
+            )
+            assert status == 200
+            rows = json.loads(body)
+            assert len(rows) == 1
+            assert rows[0]["charged_kwh"] == 2.5
+            assert rows[0]["discharged_kwh"] == 1.0
+            assert rows[0]["samples"] == 2
+            # Invalid days falls back to the default instead of failing.
+            status, body, _headers = _get(
+                f"http://127.0.0.1:{port}/api/energy?days=bad"
+            )
+            assert status == 200
+            assert len(json.loads(body)) == 1
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_index_includes_graph_and_energy_sections(
+        self, make_config: MakeConfig
+    ) -> None:
+        fixture = ManagerFixture(make_config())
+        server, _thread, port = _start(fixture.manager, WebUIHandler)
+        try:
+            status, body, _headers = _get(f"http://127.0.0.1:{port}/")
+            assert status == 200
+            assert "<canvas" in body
+            assert "Daily Energy" in body
+            assert "/api/history.csv" in body
+            assert "Connection quality" in body
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 class TestMetricsHandler:
     def test_metrics_format(self, make_config: MakeConfig) -> None:
@@ -191,6 +280,9 @@ class TestMetricsHandler:
             assert "km140f_messages_buffered_total 3" in body
             assert "km140f_messages_dropped_total 1" in body
             assert "km140f_buffer_size 0" in body
+            assert "km140f_connection_quality" in body
+            assert "km140f_frames_received_total" in body
+            assert "km140f_frames_invalid_total" in body
             assert "km140f_uptime_seconds" in body
             status, _body, _headers = _get(f"http://127.0.0.1:{port}/nope")
             assert status == 404

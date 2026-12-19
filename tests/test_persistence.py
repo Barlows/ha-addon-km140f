@@ -4,10 +4,26 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from datetime import date, datetime, timedelta
+from datetime import time as datetime_time
 from pathlib import Path
 
 import pytest
 from km140f_app.persistence import DataPersistence
+
+
+def _midnight(days_ago: int = 0) -> tuple[date, float]:
+    day = datetime.now().astimezone().date() - timedelta(days=days_ago)
+    return day, datetime.combine(day, datetime_time.min).astimezone().timestamp()
+
+
+def _set_timestamps(path: Path, timestamps: list[float]) -> None:
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executemany(
+            "UPDATE sensor_data SET timestamp = ? WHERE id = ?",
+            [(timestamp, index) for index, timestamp in enumerate(timestamps, start=1)],
+        )
+        conn.commit()
 
 
 def _sample(voltage: float = 12.5) -> dict[str, object]:
@@ -107,4 +123,82 @@ class TestDataPersistence:
         assert db.available is False
         assert db.insert(_sample(), device_id="dev1") is False
         assert db.get_recent(limit=5, device_id="dev1") == []
+        assert db.get_daily_energy(days=7) == []
         assert db.cleanup_old_data(30) == 0
+        assert "timestamp" in db.export_csv()
+
+    def test_daily_energy_aggregates_cumulative_totals(self, tmp_path: Path) -> None:
+        db = DataPersistence(str(tmp_path / "energy.db"))
+        db.insert({"charge_kwh": 1.0, "discharge_kwh": 2.0}, device_id="dev1")
+        db.insert({"charge_kwh": 1.4, "discharge_kwh": 2.3}, device_id="dev1")
+        db.insert({"charge_kwh": 9.0, "discharge_kwh": 9.0}, device_id="dev2")
+        rows = db.get_daily_energy(device_id="dev1", days=7)
+        assert len(rows) == 1
+        assert rows[0]["charged_kwh"] == 0.4
+        assert rows[0]["discharged_kwh"] == 0.3
+        assert rows[0]["samples"] == 2
+        all_rows = db.get_daily_energy(days=7)
+        assert all_rows[0]["samples"] == 3
+        # Device counters are never mixed; a lone dev2 sample contributes zero.
+        assert all_rows[0]["charged_kwh"] == 0.4
+        assert all_rows[0]["discharged_kwh"] == 0.3
+
+    def test_daily_energy_uses_pre_window_baseline_and_local_days(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "baseline.db"
+        db = DataPersistence(str(path))
+        yesterday, yesterday_start = _midnight(days_ago=1)
+        today, today_start = _midnight()
+        baseline_time = _midnight(days_ago=2)[1] + 3600
+        db.insert({"charge_kwh": 10.0, "discharge_kwh": 5.0}, device_id="dev1")
+        db.insert({"charge_kwh": 11.2, "discharge_kwh": 5.4}, device_id="dev1")
+        db.insert({"charge_kwh": 11.7, "discharge_kwh": 5.6}, device_id="dev1")
+        _set_timestamps(
+            path,
+            [baseline_time, yesterday_start + 60, today_start + 60],
+        )
+        rows = {row["day"]: row for row in db.get_daily_energy(days=2)}
+        assert set(rows) == {yesterday.isoformat(), today.isoformat()}
+        assert rows[yesterday.isoformat()]["charged_kwh"] == 1.2
+        assert rows[yesterday.isoformat()]["discharged_kwh"] == 0.4
+        assert rows[yesterday.isoformat()]["samples"] == 1
+        assert rows[today.isoformat()]["charged_kwh"] == 0.5
+        assert rows[today.isoformat()]["discharged_kwh"] == 0.2
+        assert rows[today.isoformat()]["samples"] == 1
+
+    def test_daily_energy_ignores_counter_resets_and_missing_baseline(
+        self, tmp_path: Path
+    ) -> None:
+        db = DataPersistence(str(tmp_path / "resets.db"))
+        for charge, discharge in ((5.0, 1.0), (5.2, 1.3), (0.1, 0.0), (0.6, 0.4)):
+            db.insert(
+                {"charge_kwh": charge, "discharge_kwh": discharge},
+                device_id="dev1",
+            )
+        db.insert({"charge_kwh": 9.0, "discharge_kwh": 9.0}, device_id="dev2")
+        rows = db.get_daily_energy(device_id="dev1", days=7)
+        assert len(rows) == 1
+        assert rows[0]["charged_kwh"] == 0.7
+        assert rows[0]["discharged_kwh"] == 0.7
+        assert rows[0]["samples"] == 4
+        all_rows = db.get_daily_energy(days=7)
+        assert all_rows[0]["charged_kwh"] == 0.7
+        assert all_rows[0]["discharged_kwh"] == 0.7
+        assert all_rows[0]["samples"] == 5
+
+    def test_export_csv_contains_header_and_rows(self, tmp_path: Path) -> None:
+        db = DataPersistence(str(tmp_path / "export.db"))
+        db.insert(_sample(12.7), device_id="dev1")
+        text = db.export_csv(device_id="dev1", limit=10)
+        lines = text.strip().splitlines()
+        assert lines[0].startswith("id,timestamp,device_id,voltage")
+        assert "dev1" in lines[1]
+        assert "12.7" in lines[1]
+        assert db.export_csv(device_id="missing") == lines[0] + "\n"
+
+    def test_export_csv_escapes_special_values(self, tmp_path: Path) -> None:
+        db = DataPersistence(str(tmp_path / "escape.db"))
+        db.insert({"status": 'Charging, "fast"'}, device_id="dev1")
+        text = db.export_csv(device_id="dev1")
+        assert '"Charging, ""fast"""' in text

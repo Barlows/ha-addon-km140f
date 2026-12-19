@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Configuration-aware Docker healthcheck for the KM140F add-on."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.request
+
+FALSE_VALUES = ("false", "0", "no", "off", "")
+
+
+def _load_options() -> dict[str, object]:
+    try:
+        with open("/data/options.json", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def health_url(host: str, port: str) -> str:
+    if host in ("", "0.0.0.0", "::"):
+        host = "127.0.0.1"
+    elif ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"http://{host}:{port}/health"
+
+
+def main() -> int:
+    options = _load_options()
+
+    def lookup(option: str, env_name: str, default: str) -> str:
+        value = options.get(option)
+        if value is None or value == "":
+            return os.environ.get(env_name, default).strip()
+        return str(value).strip()
+
+    enabled = lookup("enable_health_check", "ENABLE_HEALTH_CHECK", "true").lower()
+    if enabled in FALSE_VALUES:
+        return 0
+
+    port = lookup("health_check_port", "HEALTH_CHECK_PORT", "8081")
+    host = lookup("http_bind_host", "HTTP_BIND_HOST", "127.0.0.1")
+    url = health_url(host, port)
+    try:
+        with urllib.request.urlopen(url, timeout=5) as response:
+            return 0 if response.status == 200 else 1
+    except Exception:
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
