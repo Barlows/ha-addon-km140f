@@ -97,7 +97,7 @@ jobs:
           config, errors = km140f_app.config.load_config(
               {"MONITOR_HOST": "127.0.0.1"}
           )
-          assert errors == [] and config.monitor_host == "127.0.0.1"
+          assert errors == [] and config.monitor_hosts == ("127.0.0.1",)
           '
           docker run --rm --entrypoint /usr/local/bin/km140f-healthcheck \
             -e ENABLE_HEALTH_CHECK=false km140f:ci
