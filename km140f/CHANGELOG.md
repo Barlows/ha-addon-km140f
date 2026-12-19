@@ -10,7 +10,7 @@
 - **Daily energy history corrected** — charged/discharged deltas are computed per device from consecutive cumulative readings, seeded by each device's last reading before the window, in local calendar days. This stops counters from different monitors being mixed, restores the first day's baseline and ignores counter resets instead of reporting negative or inflated totals.
 - **Per-device override validation** — invalid effective device IDs, empty device names, non-positive `capacity_ah` values and duplicate effective device IDs across monitors are rejected.
 - **Docker healthcheck now uses the configured ports and host** — the healthcheck script reads `/data/options.json` (with env fallbacks), brackets IPv6 literals and is skipped when `enable_health_check` is disabled.
-- **CI and Makefile parity** — `make lint` now runs `ruff format --check`, matching CI, and CI also checks the service script syntax and builds the add-on Docker image.
+- **Makefile lint parity** — `make lint` now runs `ruff format --check` before `ruff check`, matching the checks already enforced by CI.
 
 ### New Features & Improvements
 - **Battery chemistry profiles** (`battery_chemistry`: `auto`, `lead_acid`, `agm`, `gel`, `lifepo4`, `lithium_ion`) with chemistry-specific voltage thresholds, plus explicit `nominal_voltage` and `battery_capacity_ah` overrides.
