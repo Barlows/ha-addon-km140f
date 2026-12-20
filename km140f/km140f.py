@@ -26,26 +26,23 @@ from km140f_app.logging_setup import setup_logging
 
 log = logging.getLogger("km140f")
 
+ServerList = list[tuple[ManagedHTTPServer, threading.Thread]]
 
-def main() -> None:
-    try:
-        environment = load_runtime_environ()
-    except ValueError as exc:
-        config = Config()
-        errors = [str(exc)]
-    else:
-        config, errors = load_config(environment)
-    setup_logging(config.log_level, config.log_format)
 
-    log.info("Starting Junctek KM140F TCP to MQTT bridge")
-    if errors:
-        for error in errors:
-            log.error("Configuration error: %s", error)
-        sys.exit(1)
+def _http_listener_settings(config: Config) -> tuple[object, ...]:
+    return (
+        config.enable_health_check,
+        config.health_check_port,
+        config.enable_metrics,
+        config.metrics_port,
+        config.enable_web_ui,
+        config.web_ui_port,
+        config.http_bind_host,
+    )
 
-    manager = BridgeManager(config)
-    servers: list[tuple[ManagedHTTPServer, threading.Thread]] = []
 
+def _start_http_servers(config: Config, manager: BridgeManager) -> ServerList:
+    servers: ServerList = []
     if config.enable_health_check:
         server = start_http_server(
             "Health check",
@@ -76,6 +73,34 @@ def main() -> None:
         )
         if server is not None:
             servers.append(server)
+    return servers
+
+
+def _stop_http_servers(servers: ServerList) -> None:
+    for http_server, _thread in servers:
+        http_server.shutdown()
+        http_server.server_close()
+
+
+def main() -> None:
+    try:
+        environment = load_runtime_environ()
+    except ValueError as exc:
+        config = Config()
+        errors = [str(exc)]
+    else:
+        config, errors = load_config(environment)
+    setup_logging(config.log_level, config.log_format)
+
+    log.info("Starting Junctek KM140F TCP to MQTT bridge")
+    if errors:
+        for error in errors:
+            log.error("Configuration error: %s", error)
+        sys.exit(1)
+
+    manager = BridgeManager(config)
+    active_config = config
+    servers = _start_http_servers(config, manager)
 
     manager.start()
 
@@ -100,13 +125,20 @@ def main() -> None:
     while not stop_event.is_set():
         if reload_event.is_set():
             reload_event.clear()
-            manager.reload()
+            old_config = active_config
+            if manager.reload():
+                new_config = manager.config
+                setup_logging(new_config.log_level, new_config.log_format)
+                if _http_listener_settings(new_config) != _http_listener_settings(
+                    old_config
+                ):
+                    _stop_http_servers(servers)
+                    servers = _start_http_servers(new_config, manager)
+                active_config = new_config
         stop_event.wait(0.5)
 
     manager.shutdown()
-    for http_server, _thread in servers:
-        http_server.shutdown()
-        http_server.server_close()
+    _stop_http_servers(servers)
     log.info("Bridge exited cleanly.")
 
 
