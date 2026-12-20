@@ -120,15 +120,19 @@ class _FakeManager:
         *,
         reload_result: bool,
         next_config: Any = None,
+        reload_exception: Exception | None = None,
     ) -> None:
         self.config = config
         self._reload_result = reload_result
         self._next_config = next_config
+        self._reload_exception = reload_exception
 
     def start(self) -> None:
         pass
 
     def reload(self) -> bool:
+        if self._reload_exception is not None:
+            raise self._reload_exception
         if self._reload_result and self._next_config is not None:
             self.config = self._next_config
         return self._reload_result
@@ -167,6 +171,8 @@ def _run_main_with_reload(
     *,
     reload_result: bool,
     next_config: Any = None,
+    reload_exception: Exception | None = None,
+    fail_start_ports: set[int] | None = None,
 ) -> _Recorder:
     monkeypatch.setenv("MONITOR_PORT", "8899")
     monkeypatch.setenv("ENABLE_METRICS", "false")
@@ -178,11 +184,14 @@ def _run_main_with_reload(
     monkeypatch.delenv("MONITOR_HOSTS", raising=False)
 
     recorder = _Recorder()
+    failing_ports = fail_start_ports or set()
 
     def fake_start_http_server(
         name: str, handler: Any, host: str, port: int, manager: Any
-    ) -> tuple[Any, object]:
+    ) -> tuple[Any, object] | None:
         recorder.start_calls.append((name, host, port))
+        if port in failing_ports:
+            return None
         server = _FakeHTTPServer(name, port)
         recorder.servers.append(server)
         return server, object()
@@ -192,7 +201,10 @@ def _run_main_with_reload(
 
     def make_manager(config: Any) -> _FakeManager:
         return _FakeManager(
-            config, reload_result=reload_result, next_config=next_config
+            config,
+            reload_result=reload_result,
+            next_config=next_config,
+            reload_exception=reload_exception,
         )
 
     handlers: dict[int, Any] = {}
@@ -263,3 +275,78 @@ class TestMainReload:
         ]
         assert [server.shutdown_calls for server in recorder.servers] == [1, 1]
         assert recorder.logging_calls == [("INFO", "text")]
+
+    def test_reload_exception_preserves_servers_and_logging(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        recorder = _run_main_with_reload(
+            monkeypatch,
+            reload_result=True,
+            reload_exception=RuntimeError("unexpected reload failure"),
+        )
+
+        assert recorder.start_calls == [
+            ("Health check", "127.0.0.1", 8081),
+            ("Web UI", "127.0.0.1", 8082),
+        ]
+        assert [server.shutdown_calls for server in recorder.servers] == [1, 1]
+        assert recorder.logging_calls == [("INFO", "text")]
+
+    def test_reload_http_bind_failure_restores_old_listeners(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        recorder = _run_main_with_reload(
+            monkeypatch,
+            reload_result=True,
+            next_config=entry.Config(health_check_port=9091),
+            fail_start_ports={9091},
+        )
+
+        assert recorder.start_calls == [
+            ("Health check", "127.0.0.1", 8081),
+            ("Web UI", "127.0.0.1", 8082),
+            ("Health check", "127.0.0.1", 9091),
+            ("Health check", "127.0.0.1", 8081),
+            ("Web UI", "127.0.0.1", 8082),
+        ]
+        assert [server.shutdown_calls for server in recorder.servers] == [1, 1, 1, 1]
+        assert [server.close_calls for server in recorder.servers] == [1, 1, 1, 1]
+        assert recorder.logging_calls == [("INFO", "text"), ("INFO", "text")]
+
+    def test_startup_exits_when_http_listener_cannot_bind(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with pytest.raises(SystemExit) as exc_info:
+            _run_main_with_reload(
+                monkeypatch,
+                reload_result=False,
+                fail_start_ports={8081},
+            )
+        assert exc_info.value.code == 1
+
+
+def test_start_http_servers_cleans_up_partial_listeners(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = entry.Config(
+        enable_health_check=True,
+        health_check_port=8081,
+        enable_metrics=True,
+        metrics_port=8080,
+        enable_web_ui=False,
+    )
+    created: list[_FakeHTTPServer] = []
+
+    def fake_start(
+        name: str, handler: Any, host: str, port: int, manager: Any
+    ) -> tuple[Any, object] | None:
+        if port == 8080:
+            return None
+        server = _FakeHTTPServer(name, port)
+        created.append(server)
+        return server, object()
+
+    monkeypatch.setattr(entry, "start_http_server", fake_start)
+    assert entry._start_http_servers(config, entry.BridgeManager(config)) is None
+    assert [server.shutdown_calls for server in created] == [1]
+    assert [server.close_calls for server in created] == [1]

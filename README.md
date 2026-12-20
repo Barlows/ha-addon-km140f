@@ -34,7 +34,7 @@ The add-on connects to the monitor over TCP, parses the push data stream (`:A=` 
 | `mqtt_user` | *(empty)* | MQTT username (if auth enabled and not using Supervisor discovery) |
 | `mqtt_pass` | *(empty)* | MQTT password |
 | `mqtt_use_tls` | `false` | Enable TLS encryption for the MQTT connection |
-| `mqtt_tls_ca_cert` | *(empty)* | Path to a custom CA certificate (optional) |
+| `mqtt_tls_ca_cert` | *(empty)* | Path to a custom CA certificate (optional; contents are validated at startup and reload) |
 | `device_id` | `junctek_km140f` | Unique device ID (used as the MQTT topic prefix; letters, digits, `-`, `_` only) |
 | `device_name` | `Junctek KM140F` | Friendly name shown in Home Assistant |
 | `poll_c_interval` | `30` | How often to request `:C=` energy totals (seconds) |
@@ -46,7 +46,7 @@ The add-on connects to the monitor over TCP, parses the push data stream (`:A=` 
 | `buffer_max_size` | `1000` | Maximum number of topics buffered while MQTT is unavailable |
 | `log_level` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
 | `log_format` | `text` | `text` or `json` structured logs |
-| `http_bind_host` | `127.0.0.1` | Bind address for the health/metrics/web UI HTTP servers. Set to `0.0.0.0` to expose them on the LAN (no authentication!) |
+| `http_bind_host` | `127.0.0.1` | Bind address for the health/metrics/web UI HTTP servers. Set to `0.0.0.0` to expose them on the LAN (no authentication!). IPv6 literals such as `::1` and `::` are supported. Enabled HTTP services must use distinct ports |
 | `enable_metrics` | `false` | Enable Prometheus metrics on `metrics_port` |
 | `metrics_port` | `8080` | Prometheus metrics port |
 | `enable_health_check` | `true` | Enable the HTTP health endpoint on `health_check_port` |
@@ -108,7 +108,7 @@ Supported per-device fields: `host`, `device_id`, `device_name`, `nominal_voltag
 - **Recovers after HA restart**: Re-publishes discovery on the Home Assistant birth message
 - **Staleness watchdog**: Automatically reconnects if no valid battery (`:A=`) data is received for `stale_timeout` seconds; malformed or energy-only traffic does not mask a dead sensor
 - **Exponential backoff**: Reconnection delay increases gradually up to `max_reconnect_delay`, and resets after a healthy data session
-- **MQTT TLS support**: Optional TLS encryption for secure MQTT connections
+- **MQTT TLS support**: Optional TLS encryption for secure MQTT connections; custom CA files are validated as certificate bundles at startup and reload
 - **Robust parsing**: Handles `\r\n` line endings, extra fields, malformed data, and oversized unterminated lines
 - **Clean shutdown**: Publishes offline status on SIGTERM/SIGINT and disconnects MQTT cleanly
 - **Latest-value buffering**: While MQTT is down, the latest payload per topic is buffered and flushed on reconnect (bounded buffer); successful publishes never get overwritten by older buffered values
@@ -117,12 +117,12 @@ Supported per-device fields: `host`, `device_id`, `device_name`, `nominal_voltag
 - **Prometheus metrics**: Metrics at `/metrics` (port 8080, enable with `enable_metrics`)
 - **Multiple device support**: Configure multiple KM140F devices via `monitor_hosts`; each gets separate MQTT topics, discovery, alerts, and DB rows
 - **Structured logging**: JSON log format support via `log_format: json`
-- **Configuration validation**: Validates all options at startup with helpful errors; invalid env values are reported before exiting
+- **Configuration validation**: Validates all options at startup with helpful errors; invalid env values, malformed TLS CA files and duplicate enabled HTTP ports are reported before exiting
 - **Docker healthcheck**: `HEALTHCHECK` instruction in Dockerfile
 - **Automatic voltage class detection**: Alert thresholds adapt to 12 V / 24 V / 36 V / 48 V packs; thresholds stay tied to the latched class
 - **Actionable alerts**: Stable alert keys (`voltage_low`, `voltage_high`, `soc_low`) published to MQTT, with state-change-only publishing, recovery hysteresis, chemistry-specific voltage profiles, and per-device thresholds
 - **Time-accurate alerts**: Energy (`:C=`) frames are stored in history but never clear active alerts
-- **Configuration hot-reload**: SIGHUP re-reads `/data/options.json` (over the process environment) and rebuilds connections; malformed/unreadable options or invalid configuration are rejected and the old configuration is kept
+- **Configuration hot-reload**: SIGHUP re-reads `/data/options.json` (over the process environment) and rebuilds connections; replacement components are prepared before old ones stop, invalid configuration is rejected with the old configuration kept, and failed HTTP listener changes restore the previous listeners
 - **Data persistence**: SQLite storage for historical data (`db_write_interval` downsampling, 30-day retention, automatic schema migration)
 - **Web UI**: Responsive dashboard at port 8082 with a telemetry card and voltage history graph per device, plus a Daily Energy table and CSV history download for each configured monitor (device names are HTML-escaped; binds localhost by default)
 - **CSV history export**: Download persisted history as CSV via `/api/history.csv`; invalid `device_id` values are rejected with `400`
@@ -132,7 +132,7 @@ Supported per-device fields: `host`, `device_id`, `device_name`, `nominal_voltag
 
 ### HTTP endpoints
 
-All HTTP servers bind to `http_bind_host` (`127.0.0.1` by default) and have no authentication.
+All HTTP servers bind to `http_bind_host` (`127.0.0.1` by default, IPv4 or IPv6) and have no authentication. Enabled health, metrics and web UI services must use distinct ports.
 
 - `GET /health` (port 8081) — JSON health status; returns `503` unless MQTT and all devices are connected
 - `GET /metrics` (port 8080, when `enable_metrics` is enabled) — Prometheus text metrics
@@ -162,6 +162,7 @@ Direction: `0` = discharging, `1` = charging. Values with an invalid direction a
 
 | Version | Description |
 | --- | --- |
+| [v2.6.2](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.2) | TLS CA validation, atomic SIGHUP reload with rollback, transactional HTTP listener startup/reload, duplicate HTTP port validation, IPv6 HTTP bind support |
 | [v2.6.1](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.1) | Reset retained availability on connect/HA restart, nominal voltage tracking with alerts disabled, CSV/API device_id and header hardening, `/data/options.json` SIGHUP reload, per-device web energy cards and CSV links, Docker image CI validation |
 | [v2.6.0](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.0) | Alert correctness (energy frames no longer clear alerts), MQTT newest-wins ordering, shared bridge availability and reload offline cleanup, valid-frame stale detection, battery chemistry profiles, alert hysteresis, nominal-voltage/capacity overrides, per-device config validation, diagnostics entities, history graph, per-device daily energy API with reset/window handling, CSV export, connection quality, config-aware IPv6-capable healthcheck, `bridge` split into `mqtt`/`alerts`/`manager` modules |
 | [v2.5.0](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.5.0) | Reliability overhaul: fixed paho v2 disconnect callback, working multi-device support, alert discovery/dedup fixes, voltage-class latching, reconnect backoff reset, metrics/fallback/reload fixes, HA MQTT service discovery, security hardening, modular package + 91% test coverage |

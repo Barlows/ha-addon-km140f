@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
+import pytest
 from conftest import MakeConfig, StubPublisher
 from km140f_app.bridge import BridgeManager, DeviceBridge
 from km140f_app.config import Config, build_device_specs
@@ -49,8 +51,8 @@ def _get(url: str) -> tuple[int, str, dict[str, str]]:
         return exc.code, exc.read().decode(), dict(exc.headers.items())
 
 
-def _start(manager: Any, handler: Any) -> tuple[Any, Any, int]:
-    started = start_http_server("test", handler, "127.0.0.1", 0, manager)
+def _start(manager: Any, handler: Any, host: str = "127.0.0.1") -> tuple[Any, Any, int]:
+    started = start_http_server("test", handler, host, 0, manager)
     assert started is not None
     server, thread = started
     return server, thread, server.server_port
@@ -371,6 +373,42 @@ def test_start_http_server_port_in_use_returns_none(make_config: MakeConfig) -> 
             )
             is None
         )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_start_http_server_supports_ipv6_loopback(make_config: MakeConfig) -> None:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError:
+        pytest.skip("IPv6 loopback is unavailable")
+    fixture = ManagerFixture(make_config())
+    server, _thread, port = _start(fixture.manager, HealthCheckHandler, host="::1")
+    try:
+        status, body, _headers = _get(f"http://[::1]:{port}/health")
+        assert status == 200
+        assert json.loads(body)["healthy"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_start_http_server_ipv6_wildcard_accepts_ipv4_healthcheck(
+    make_config: MakeConfig,
+) -> None:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::", 0))
+    except OSError:
+        pytest.skip("IPv6 wildcard binding is unavailable")
+    fixture = ManagerFixture(make_config())
+    server, _thread, port = _start(fixture.manager, HealthCheckHandler, host="::")
+    try:
+        status, body, _headers = _get(f"http://127.0.0.1:{port}/health")
+        assert status == 200
+        assert json.loads(body)["healthy"] is True
     finally:
         server.shutdown()
         server.server_close()

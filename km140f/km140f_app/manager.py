@@ -46,29 +46,41 @@ class BridgeManager:
             self._started = True
 
     def _build_locked(self) -> None:
+        persistence, publisher, bridges = self._construct_locked(self.config)
+        self.persistence = persistence
+        self.publisher = publisher
+        self.bridges = bridges
+        self._start_components_locked(persistence, publisher, bridges)
+
+    def _construct_locked(
+        self, config: Config
+    ) -> tuple[DataPersistence | None, MqttPublisher, list[DeviceBridge]]:
         from .bridge import DeviceBridge
 
-        specs = build_device_specs(self.config)
-        if self.config.enable_persistence:
-            default_device_id = specs[0].device_id if specs else self.config.device_id
-            self.persistence = DataPersistence(
-                self.config.db_path, default_device_id=default_device_id
-            )
-            if self.persistence.available:
-                log.info("Data persistence enabled: %s", self.config.db_path)
-        else:
-            self.persistence = None
-        publisher = MqttPublisher(self.config)
+        specs = build_device_specs(config)
+        publisher = MqttPublisher(config)
         publisher.set_handlers(
             on_connected=self._on_mqtt_connected, on_birth=self._on_ha_birth
         )
-        self.publisher = publisher
-        self.bridges = [
-            DeviceBridge(spec, self.config, publisher, self.persistence)
-            for spec in specs
-        ]
+        persistence: DataPersistence | None = None
+        if config.enable_persistence:
+            default_device_id = specs[0].device_id if specs else config.device_id
+            persistence = DataPersistence(
+                config.db_path, default_device_id=default_device_id
+            )
+        bridges = [DeviceBridge(spec, config, publisher, persistence) for spec in specs]
+        return persistence, publisher, bridges
+
+    def _start_components_locked(
+        self,
+        persistence: DataPersistence | None,
+        publisher: MqttPublisher,
+        bridges: list[DeviceBridge],
+    ) -> None:
+        if persistence is not None and persistence.available:
+            log.info("Data persistence enabled: %s", self.config.db_path)
         publisher.start()
-        for bridge in self.bridges:
+        for bridge in bridges:
             bridge.start()
         self._start_diagnostics_locked()
 
@@ -170,16 +182,72 @@ class BridgeManager:
         with self._lock:
             old_bridges = self.bridges
             old_publisher = self.publisher
+            old_persistence = self.persistence
+            old_config = self.config
             old_bridge_topic = self._bridge_availability_topic()
+            new_components: (
+                tuple[DataPersistence | None, MqttPublisher, list[DeviceBridge]] | None
+            ) = None
+            if self._started:
+                try:
+                    new_components = self._construct_locked(new_config)
+                except Exception as exc:  # noqa: BLE001 - reload keeps running config
+                    log.error("Failed to prepare reloaded configuration: %s", exc)
+                    log.error("Reload aborted; keeping existing configuration")
+                    return False
             self.bridges = []
             self.publisher = None
             self._stop_diagnostics_locked()
         self._stop_components(old_bridges, old_publisher, old_bridge_topic)
 
+        if self._started and new_components is not None:
+            new_persistence, new_publisher, new_bridges = new_components
+            start_failed = False
+            with self._lock:
+                self.config = new_config
+                self.persistence = new_persistence
+                self.publisher = new_publisher
+                self.bridges = new_bridges
+                try:
+                    self._start_components_locked(
+                        new_persistence, new_publisher, new_bridges
+                    )
+                except Exception as exc:  # noqa: BLE001 - roll back failed reload
+                    log.error("Failed to start reloaded components: %s", exc)
+                    self.bridges = []
+                    self.publisher = None
+                    self._stop_diagnostics_locked()
+                    start_failed = True
+            if start_failed:
+                self._stop_components(
+                    new_bridges,
+                    new_publisher,
+                    bridge_availability_topic(new_config.device_id),
+                )
+                with self._lock:
+                    self.config = old_config
+                    try:
+                        restored = self._construct_locked(old_config)
+                        self.persistence, self.publisher, self.bridges = restored
+                        self._start_components_locked(*restored)
+                    except Exception as exc:  # noqa: BLE001 - restore is best effort
+                        log.error("Failed to restore previous configuration: %s", exc)
+                        self.persistence = old_persistence
+                        self.publisher = None
+                        self.bridges = []
+                        return False
+                log.error("Reload failed; restored previous configuration")
+                return False
+            log.info(
+                "Configuration reloaded: %d monitor(s), MQTT %s:%d",
+                len(new_config.monitor_hosts),
+                new_config.mqtt_host,
+                new_config.mqtt_port,
+            )
+            return True
+
         with self._lock:
             self.config = new_config
-            if self._started:
-                self._build_locked()
         log.info(
             "Configuration reloaded: %d monitor(s), MQTT %s:%d",
             len(new_config.monitor_hosts),

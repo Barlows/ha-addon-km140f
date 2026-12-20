@@ -413,6 +413,27 @@ class TestValidation:
         assert validate_config(replace(base, http_bind_host=""))
         assert validate_config(replace(base, mqtt_tls_ca_cert="/nonexistent/ca.pem"))
 
+    def test_invalid_tls_ca_contents_are_rejected(self, tmp_path: Path) -> None:
+        base = self.base()
+        ca_file = tmp_path / "ca.pem"
+        ca_file.write_text("this is not a certificate", encoding="utf-8")
+        errors = validate_config(replace(base, mqtt_tls_ca_cert=str(ca_file)))
+        assert any("not a valid CA certificate file" in error for error in errors)
+
+    def test_enabled_http_services_must_use_distinct_ports(self) -> None:
+        base = self.base()
+        errors = validate_config(
+            replace(
+                base,
+                enable_metrics=True,
+                metrics_port=base.health_check_port,
+            )
+        )
+        assert any(
+            "METRICS_PORT" in error and "distinct ports" in error for error in errors
+        )
+        assert validate_config(replace(base, metrics_port=base.health_check_port)) == []
+
     def test_bad_persistence_and_fallback(self) -> None:
         base = self.base()
         assert validate_config(replace(base, db_path=""))

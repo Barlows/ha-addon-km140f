@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import html
+import ipaddress
 import json
 import logging
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -610,6 +612,31 @@ class MetricsHandler(_BaseHandler):
         )
 
 
+def _normalize_bind_host(host: str) -> str:
+    stripped = host.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        return stripped[1:-1]
+    return stripped
+
+
+def _address_family(host: str) -> int:
+    normalized = _normalize_bind_host(host)
+    try:
+        address = ipaddress.ip_address(normalized)
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(normalized, None, type=socket.SOCK_STREAM)
+        except OSError:
+            return socket.AF_INET
+        families = {info[0] for info in infos}
+        if socket.AF_INET in families:
+            return socket.AF_INET
+        if socket.AF_INET6 in families:
+            return socket.AF_INET6
+        return socket.AF_INET
+    return socket.AF_INET6 if address.version == 6 else socket.AF_INET
+
+
 class ManagedHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer carrying a reference to the bridge manager."""
 
@@ -623,7 +650,17 @@ class ManagedHTTPServer(ThreadingHTTPServer):
         manager: BridgeManager | None,
     ) -> None:
         self.manager = manager
-        super().__init__(server_address, handler)
+        host = _normalize_bind_host(server_address[0])
+        self.address_family = _address_family(host)
+        super().__init__((host, server_address[1]), handler)
+
+    def server_bind(self) -> None:
+        if self.address_family == socket.AF_INET6:
+            try:
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            except (AttributeError, OSError):
+                pass
+        super().server_bind()
 
 
 def start_http_server(

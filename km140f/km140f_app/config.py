@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import ssl
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -511,10 +512,19 @@ def validate_config(config: Config) -> list[str]:
         errors.append(
             f"MQTT_KEEPALIVE must be between 1 and 65535, got {config.mqtt_keepalive}"
         )
-    if config.mqtt_tls_ca_cert and not os.path.isfile(config.mqtt_tls_ca_cert):
-        errors.append(
-            f"MQTT_TLS_CA_CERT file does not exist: {config.mqtt_tls_ca_cert}"
-        )
+    if config.mqtt_tls_ca_cert:
+        if not os.path.isfile(config.mqtt_tls_ca_cert):
+            errors.append(
+                f"MQTT_TLS_CA_CERT file does not exist: {config.mqtt_tls_ca_cert}"
+            )
+        else:
+            try:
+                ssl.create_default_context(cafile=config.mqtt_tls_ca_cert)
+            except (OSError, ssl.SSLError, ValueError) as exc:
+                errors.append(
+                    "MQTT_TLS_CA_CERT is not a valid CA certificate file: "
+                    f"{config.mqtt_tls_ca_cert} ({exc})"
+                )
 
     if not config.device_id or not DEVICE_ID_RE.fullmatch(config.device_id):
         errors.append(
@@ -562,6 +572,23 @@ def validate_config(config: Config) -> list[str]:
             errors.append(f"{name} must be between 1 and 65535, got {port}")
     if not config.http_bind_host:
         errors.append("HTTP_BIND_HOST cannot be empty")
+
+    http_port_owners: dict[int, str] = {}
+    for name, enabled, port in (
+        ("METRICS_PORT", config.enable_metrics, config.metrics_port),
+        ("HEALTH_CHECK_PORT", config.enable_health_check, config.health_check_port),
+        ("WEB_UI_PORT", config.enable_web_ui, config.web_ui_port),
+    ):
+        if not enabled:
+            continue
+        previous = http_port_owners.get(port)
+        if previous is not None:
+            errors.append(
+                f"{name} uses port {port}, which is already used by {previous}; "
+                "enabled HTTP services must use distinct ports"
+            )
+        else:
+            http_port_owners[port] = name
 
     if not config.db_path:
         errors.append("DB_PATH cannot be empty")

@@ -11,6 +11,7 @@ import logging
 import signal
 import sys
 import threading
+from http.server import BaseHTTPRequestHandler
 from typing import Any
 
 from km140f_app.bridge import BridgeManager
@@ -41,38 +42,41 @@ def _http_listener_settings(config: Config) -> tuple[object, ...]:
     )
 
 
-def _start_http_servers(config: Config, manager: BridgeManager) -> ServerList:
-    servers: ServerList = []
+def _http_listener_definitions(
+    config: Config,
+) -> list[tuple[str, type[BaseHTTPRequestHandler], int]]:
+    definitions: list[tuple[str, type[BaseHTTPRequestHandler], int]] = []
     if config.enable_health_check:
-        server = start_http_server(
-            "Health check",
-            HealthCheckHandler,
-            config.http_bind_host,
-            config.health_check_port,
-            manager,
+        definitions.append(
+            ("Health check", HealthCheckHandler, config.health_check_port)
         )
-        if server is not None:
-            servers.append(server)
     if config.enable_metrics:
-        server = start_http_server(
-            "Metrics",
-            MetricsHandler,
-            config.http_bind_host,
-            config.metrics_port,
-            manager,
-        )
-        if server is not None:
-            servers.append(server)
+        definitions.append(("Metrics", MetricsHandler, config.metrics_port))
     if config.enable_web_ui:
+        definitions.append(("Web UI", WebUIHandler, config.web_ui_port))
+    return definitions
+
+
+def _start_http_servers(config: Config, manager: BridgeManager) -> ServerList | None:
+    servers: ServerList = []
+    for name, handler, port in _http_listener_definitions(config):
         server = start_http_server(
-            "Web UI",
-            WebUIHandler,
+            name,
+            handler,
             config.http_bind_host,
-            config.web_ui_port,
+            port,
             manager,
         )
-        if server is not None:
-            servers.append(server)
+        if server is None:
+            log.error(
+                "Failed to start %s HTTP listener on %s:%d",
+                name,
+                config.http_bind_host,
+                port,
+            )
+            _stop_http_servers(servers)
+            return None
+        servers.append(server)
     return servers
 
 
@@ -99,8 +103,11 @@ def main() -> None:
         sys.exit(1)
 
     manager = BridgeManager(config)
-    active_config = config
+    active_http_config = config
     servers = _start_http_servers(config, manager)
+    if servers is None:
+        log.error("Unable to start configured HTTP listeners; exiting")
+        sys.exit(1)
 
     manager.start()
 
@@ -125,16 +132,39 @@ def main() -> None:
     while not stop_event.is_set():
         if reload_event.is_set():
             reload_event.clear()
-            old_config = active_config
-            if manager.reload():
+            old_config = active_http_config
+            try:
+                reloaded = manager.reload()
+            except Exception:
+                log.exception(
+                    "Unexpected error during configuration reload; "
+                    "keeping existing configuration"
+                )
+                reloaded = False
+            if reloaded:
                 new_config = manager.config
                 setup_logging(new_config.log_level, new_config.log_format)
                 if _http_listener_settings(new_config) != _http_listener_settings(
                     old_config
                 ):
                     _stop_http_servers(servers)
-                    servers = _start_http_servers(new_config, manager)
-                active_config = new_config
+                    servers = []
+                    new_servers = _start_http_servers(new_config, manager)
+                    if new_servers is None:
+                        log.error(
+                            "Failed to apply HTTP listener changes; "
+                            "restoring previous listeners"
+                        )
+                        restored_servers = _start_http_servers(old_config, manager)
+                        if restored_servers is None:
+                            log.error("Failed to restore previous HTTP listeners")
+                        else:
+                            servers = restored_servers
+                    else:
+                        servers = new_servers
+                        active_http_config = new_config
+                else:
+                    active_http_config = new_config
         stop_event.wait(0.5)
 
     manager.shutdown()

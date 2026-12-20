@@ -724,6 +724,77 @@ class TestManager:
         assert ("battery/availability", "offline", True) in stub.messages
         assert ("battery/bridge/availability", "offline", True) in stub.messages
 
+    def test_reload_keeps_running_components_when_rebuild_fails(
+        self, make_config: MakeConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from km140f_app import manager as manager_module
+
+        config = make_config(
+            monitor_hosts=("10.0.0.1",),
+            device_id="battery",
+        )
+        manager = BridgeManager(config)
+        manager._started = True
+        stub = StubPublisher()
+        bridge = DeviceBridge(
+            build_device_specs(config)[0],
+            config,
+            stub,  # type: ignore[arg-type]
+        )
+        bridge.state.tcp_connected = True
+        manager.bridges = [bridge]
+        manager.publisher = stub  # type: ignore[assignment]
+
+        class FailingPublisher:
+            def __init__(self, config: Config) -> None:
+                raise RuntimeError(f"invalid TLS configuration for {config.device_id}")
+
+        monkeypatch.setattr(manager_module, "MqttPublisher", FailingPublisher)
+        assert (
+            manager.reload({"DEVICE_ID": "new_battery", "MONITOR_HOST": "10.0.0.2"})
+            is False
+        )
+        assert manager.config.device_id == "battery"
+        assert manager.bridges == [bridge]
+        assert manager.publisher is stub
+        assert stub.connected is True
+        assert not any(payload == "offline" for _t, payload, _r in stub.messages)
+
+    def test_reload_restores_previous_components_when_start_fails(
+        self, make_config: MakeConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = make_config(
+            monitor_hosts=("10.0.0.1",),
+            device_id="battery",
+        )
+        manager = BridgeManager(config)
+        manager._started = True
+        stub = StubPublisher()
+        bridge = DeviceBridge(
+            build_device_specs(config)[0],
+            config,
+            stub,  # type: ignore[arg-type]
+        )
+        manager.bridges = [bridge]
+        manager.publisher = stub  # type: ignore[assignment]
+        start_calls = 0
+
+        def flaky_start(*args: Any) -> None:
+            nonlocal start_calls
+            start_calls += 1
+            if start_calls == 1:
+                raise RuntimeError("new components failed to start")
+
+        monkeypatch.setattr(manager, "_start_components_locked", flaky_start)
+        assert (
+            manager.reload({"DEVICE_ID": "new_battery", "MONITOR_HOST": "10.0.0.2"})
+            is False
+        )
+        assert start_calls == 2
+        assert manager.config.device_id == "battery"
+        assert manager.bridges
+        assert manager.publisher is not None
+
     def _patch_wiring(self, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         from km140f_app import manager as manager_module
 

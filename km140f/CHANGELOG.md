@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.6.2
+
+### Bug Fixes
+- **Invalid MQTT TLS CA files are rejected before startup or reload** — `mqtt_tls_ca_cert` is now loaded as a CA bundle during validation, so malformed or unreadable certificates produce a configuration error instead of an `ssl.SSLError` while building the MQTT client. Reload prepares replacement components before stopping the running bridge and keeps the old configuration when preparation fails.
+- **HTTP listener bind failures no longer leave the add-on without endpoints** — startup exits clearly if an enabled listener cannot bind, and a reload that cannot start the new listeners restores the previous listeners instead of silently losing health, metrics and web UI access. Enabled HTTP services must use distinct ports.
+- **IPv6 HTTP bind addresses work** — `http_bind_host` accepts IPv6 literals such as `::1` and `::` (including bracketed forms). IPv6 wildcard listeners also accept IPv4 healthchecks, matching the healthcheck script.
+- **SIGHUP reload is safer** — reload builds replacement MQTT and bridge components before tearing down the old ones, restores the previous components if starting the new ones fails, and keeps the running bridge and HTTP listeners alive when an unexpected reload error occurs.
+
+### Improvements
+- Added regression tests for TLS CA validation, duplicate HTTP ports, transactional HTTP listener startup/reload, IPv6 loopback and wildcard listeners, and reload rollback.
+- Documentation updated for IPv6 binding, HTTP port uniqueness and TLS CA validation.
+
 ## 2.6.1
 
 ### Bug Fixes

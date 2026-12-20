@@ -53,7 +53,7 @@ When enabled, sensor data is stored in SQLite at `/data/km140f.db`. Data is reta
 
 ### Web UI
 
-Access the web interface at `http://<host>:8082/` for live data and status. Each configured device has its own telemetry card, history graph, Daily Energy table and CSV history link. By default the UI binds to `127.0.0.1` (`http_bind_host`); set `http_bind_host` to `0.0.0.0` to expose it on the LAN (no authentication).
+Access the web interface at `http://<host>:8082/` for live data and status. Each configured device has its own telemetry card, history graph, Daily Energy table and CSV history link. By default the UI binds to `127.0.0.1` (`http_bind_host`); set `http_bind_host` to `0.0.0.0` to expose it on the LAN (no authentication). IPv6 literals such as `::1` and `::` are also supported, and enabled health, metrics and web UI services must use distinct ports.
 
 ### Prometheus Metrics
 
@@ -65,7 +65,7 @@ Access health status at `http://<host>:8081/health`.
 
 ### Reloading Configuration
 
-Send `SIGHUP` to the add-on to re-read `/data/options.json` and rebuild connections. Invalid or malformed options are rejected and the running configuration is kept. Detected or configured nominal voltage is still published when alerts are disabled, and retained availability is reset on MQTT connect and Home Assistant restart.
+Send `SIGHUP` to the add-on to re-read `/data/options.json` and rebuild connections. Invalid or malformed options are rejected and the running configuration is kept. Replacement components are prepared before old ones stop, and failed HTTP listener changes restore the previous listeners. Detected or configured nominal voltage is still published when alerts are disabled, and retained availability is reset on MQTT connect and Home Assistant restart.
 
 ## Troubleshooting
 
@@ -114,7 +114,7 @@ A: Yes! Set `MONITOR_HOSTS` to a comma-separated list of IP addresses.
 
 **Q: How do I enable MQTT TLS?**
 
-A: Set `mqtt_use_tls` to `true` and optionally provide `mqtt_tls_ca_cert`.
+A: Set `mqtt_use_tls` to `true` and optionally provide `mqtt_tls_ca_cert`. The CA file contents are validated at startup and reload.
 
 **Q: What happens if MQTT goes down?**
 
