@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from datetime import time as datetime_time
@@ -106,6 +107,119 @@ class TestDataPersistence:
         # Legacy row survives migration with empty device_id.
         legacy = db.get_recent(limit=10, device_id="")
         assert len(legacy) == 1
+
+    def test_backfills_legacy_rows_to_default_device_id(self, tmp_path: Path) -> None:
+        path = tmp_path / "backfill.db"
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute(
+                """
+                CREATE TABLE sensor_data (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp REAL NOT NULL,
+                    voltage REAL,
+                    current REAL,
+                    power REAL,
+                    remaining_capacity REAL,
+                    time_remaining INTEGER,
+                    set_capacity REAL,
+                    soc REAL,
+                    status TEXT,
+                    charge_kwh REAL,
+                    discharge_kwh REAL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO sensor_data (timestamp, voltage) VALUES (?, ?)",
+                (1.0, 11.0),
+            )
+            conn.commit()
+        db = DataPersistence(str(path), default_device_id="primary")
+        assert db.available is True
+        rows = db.get_recent(limit=10, device_id="primary")
+        assert len(rows) == 1
+        assert rows[0]["voltage"] == 11.0
+        assert rows[0]["device_id"] == "primary"
+        assert db.get_recent(limit=10, device_id="") == []
+
+    def test_backfill_preserves_non_empty_device_ids(self, tmp_path: Path) -> None:
+        path = tmp_path / "mixed.db"
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute(
+                """
+                CREATE TABLE sensor_data (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp REAL NOT NULL,
+                    device_id TEXT NOT NULL DEFAULT '',
+                    voltage REAL,
+                    current REAL,
+                    power REAL,
+                    remaining_capacity REAL,
+                    time_remaining INTEGER,
+                    set_capacity REAL,
+                    soc REAL,
+                    status TEXT,
+                    charge_kwh REAL,
+                    discharge_kwh REAL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO sensor_data (timestamp, device_id, voltage) "
+                "VALUES (?, ?, ?)",
+                (1.0, "", 11.0),
+            )
+            conn.execute(
+                "INSERT INTO sensor_data (timestamp, device_id, voltage) "
+                "VALUES (?, ?, ?)",
+                (2.0, "secondary", 12.0),
+            )
+            conn.commit()
+        db = DataPersistence(str(path), default_device_id="primary")
+        assert db.available is True
+        primary = db.get_recent(limit=10, device_id="primary")
+        assert len(primary) == 1
+        assert primary[0]["voltage"] == 11.0
+        secondary = db.get_recent(limit=10, device_id="secondary")
+        assert len(secondary) == 1
+        assert secondary[0]["voltage"] == 12.0
+        assert db.get_recent(limit=10, device_id="") == []
+
+    def test_energy_includes_backfilled_legacy_rows(self, tmp_path: Path) -> None:
+        path = tmp_path / "energy_legacy.db"
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute(
+                """
+                CREATE TABLE sensor_data (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp REAL NOT NULL,
+                    voltage REAL,
+                    current REAL,
+                    power REAL,
+                    remaining_capacity REAL,
+                    time_remaining INTEGER,
+                    set_capacity REAL,
+                    soc REAL,
+                    status TEXT,
+                    charge_kwh REAL,
+                    discharge_kwh REAL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO sensor_data (timestamp, charge_kwh, discharge_kwh) "
+                "VALUES (?, ?, ?)",
+                (time.time(), 5.0, 2.0),
+            )
+            conn.commit()
+        db = DataPersistence(str(path), default_device_id="primary")
+        assert db.available is True
+        db.insert({"charge_kwh": 5.4, "discharge_kwh": 2.3}, device_id="primary")
+        rows = db.get_daily_energy(device_id="primary", days=7)
+        assert len(rows) == 1
+        assert rows[0]["charged_kwh"] == 0.4
+        assert rows[0]["discharged_kwh"] == 0.3
+        assert rows[0]["samples"] == 2
 
     def test_relative_path_works(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

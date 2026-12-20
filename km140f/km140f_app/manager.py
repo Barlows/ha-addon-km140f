@@ -48,8 +48,12 @@ class BridgeManager:
     def _build_locked(self) -> None:
         from .bridge import DeviceBridge
 
+        specs = build_device_specs(self.config)
         if self.config.enable_persistence:
-            self.persistence = DataPersistence(self.config.db_path)
+            default_device_id = specs[0].device_id if specs else self.config.device_id
+            self.persistence = DataPersistence(
+                self.config.db_path, default_device_id=default_device_id
+            )
             if self.persistence.available:
                 log.info("Data persistence enabled: %s", self.config.db_path)
         else:
@@ -61,7 +65,7 @@ class BridgeManager:
         self.publisher = publisher
         self.bridges = [
             DeviceBridge(spec, self.config, publisher, self.persistence)
-            for spec in build_device_specs(self.config)
+            for spec in specs
         ]
         publisher.start()
         for bridge in self.bridges:

@@ -647,6 +647,101 @@ class TestManager:
         assert ("battery/availability", "offline", True) in stub.messages
         assert ("battery/bridge/availability", "offline", True) in stub.messages
 
+    def _patch_wiring(self, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+        from km140f_app import manager as manager_module
+
+        created: list[tuple[str, str]] = []
+
+        class FakePersistence:
+            available = True
+
+            def __init__(self, db_path: str, default_device_id: str = "") -> None:
+                created.append((db_path, default_device_id))
+
+        class FakePublisher:
+            connected = False
+
+            def __init__(self, config: Config) -> None:
+                self.config = config
+
+            def set_handlers(self, **handlers: Any) -> None:
+                pass
+
+            def start(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+            def publish(self, *args: Any, **kwargs: Any) -> bool:
+                return True
+
+            def snapshot(self) -> dict[str, Any]:
+                return {"connected": False, "buffer_size": 0, "metrics": {}}
+
+        class FakeBridge:
+            def __init__(
+                self, spec: Any, config: Config, publisher: Any, persistence: Any
+            ) -> None:
+                self.spec = spec
+                self.persistence = persistence
+
+            def start(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+            def publish_diagnostics(self, force: bool = False) -> None:
+                pass
+
+            def is_tcp_connected(self) -> bool:
+                return False
+
+        monkeypatch.setattr(manager_module, "DataPersistence", FakePersistence)
+        monkeypatch.setattr(manager_module, "MqttPublisher", FakePublisher)
+        monkeypatch.setattr("km140f_app.bridge.DeviceBridge", FakeBridge)
+        return created
+
+    def test_manager_passes_primary_spec_id_to_persistence(
+        self,
+        make_config: MakeConfig,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        created = self._patch_wiring(monkeypatch)
+        config = make_config(
+            enable_persistence=True,
+            db_path=str(tmp_path / "km140f.db"),
+            device_id="battery",
+        )
+        manager = BridgeManager(config)
+        monkeypatch.setattr(manager, "_start_diagnostics_locked", lambda: None)
+        manager._build_locked()
+        assert created == [(str(tmp_path / "km140f.db"), "battery")]
+
+    def test_manager_passes_primary_override_id_to_persistence(
+        self,
+        make_config: MakeConfig,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        from km140f_app.config import DeviceOverride
+
+        created = self._patch_wiring(monkeypatch)
+        config = make_config(
+            enable_persistence=True,
+            db_path=str(tmp_path / "km140f.db"),
+            device_id="battery",
+            device_overrides=(
+                DeviceOverride(host="192.168.0.204", device_id="primary_override"),
+            ),
+        )
+        manager = BridgeManager(config)
+        monkeypatch.setattr(manager, "_start_diagnostics_locked", lambda: None)
+        manager._build_locked()
+        assert created == [(str(tmp_path / "km140f.db"), "primary_override")]
+
 
 class TestMqttOrdering:
     def test_publish_success_discards_older_buffered_value(

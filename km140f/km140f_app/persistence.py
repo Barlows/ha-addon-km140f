@@ -26,8 +26,9 @@ class DataPersistence:
     bridge down.
     """
 
-    def __init__(self, db_path: str) -> None:
+    def __init__(self, db_path: str, default_device_id: str = "") -> None:
         self.db_path = db_path
+        self.default_device_id = default_device_id
         self._lock = threading.Lock()
         self._available = False
         self._init_db()
@@ -82,6 +83,11 @@ class DataPersistence:
                     "CREATE INDEX IF NOT EXISTS idx_device_timestamp "
                     "ON sensor_data(device_id, timestamp)"
                 )
+                if self.default_device_id:
+                    conn.execute(
+                        "UPDATE sensor_data SET device_id = ? WHERE device_id = ''",
+                        (self.default_device_id,),
+                    )
                 conn.commit()
             self._available = True
         except (sqlite3.Error, OSError) as exc:
