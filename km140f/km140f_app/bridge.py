@@ -104,6 +104,7 @@ class DeviceBridge:
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
+        self.clear_inactive_alerts()
         self._thread = threading.Thread(
             target=self._run,
             name=f"tcp-{self.spec.device_id}",
@@ -195,6 +196,40 @@ class DeviceBridge:
                 self._chemistry,
             )
 
+    def clear_inactive_alerts(self) -> None:
+        """Clear stale retained alert state when alerts are disabled.
+
+        A previously retained ``alert`` can otherwise stay latched in Home
+        Assistant forever once ``enable_alerts`` is turned off, because no code
+        ever publishes an inactive transition. This resets local state and, on
+        the first call, publishes retained ``ok``/inactive payloads so the
+        broker reflects the disabled state even if no battery frame arrives.
+        """
+        if self._alert_config.enable_alerts:
+            return
+        with self._lock:
+            signature: tuple[str, ...] = ()
+            alert_state = "ok"
+            should_publish = (
+                signature != self._last_alert_signature
+                or alert_state != self.state.alert_state
+            )
+            self._last_alert_signature = signature
+            self.state.active_alerts = []
+            self.state.alert_state = alert_state
+            payload = {
+                "active": False,
+                "count": 0,
+                "alerts": [],
+                "details": [],
+                "nominal_voltage": self.state.nominal_voltage,
+                "battery_chemistry": self._chemistry,
+            }
+
+        if should_publish:
+            self.publisher.publish(self.alert_state_topic, alert_state, retain=True)
+            self.publisher.publish(self.alerts_topic, json.dumps(payload), retain=True)
+
     def check_alerts(
         self,
         data: dict[str, Any],
@@ -203,6 +238,7 @@ class DeviceBridge:
     ) -> list[str]:
         """Evaluate thresholds and publish alert state only when it changes."""
         if not self._alert_config.enable_alerts:
+            self.clear_inactive_alerts()
             return []
 
         now = time.monotonic()

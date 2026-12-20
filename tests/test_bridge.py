@@ -239,6 +239,13 @@ class TestDeviceBridgePublishing:
         assert bridge.state.last_published_values["voltage"] == 12.0
 
 
+class NoopRunBridge(DeviceBridge):
+    """Bridge whose TCP loop returns immediately, so start() needs no network."""
+
+    def _run(self) -> None:
+        return
+
+
 class TestAlerts:
     def _bridge(self, config: Config, publisher: StubPublisher) -> DeviceBridge:
         spec = build_device_specs(config)[0]
@@ -290,7 +297,8 @@ class TestAlerts:
         stub = StubPublisher()
         bridge = self._bridge(config, stub)
         assert bridge.check_alerts({"soc": 1.0}) == []
-        assert stub.messages == []
+        assert stub.payloads_for(bridge.alert_state_topic) == ["ok"]
+        assert stub.last_json(bridge.alerts_topic)["active"] is False
 
     def test_explicit_nominal_override_works_with_alerts_disabled(
         self, make_config: MakeConfig
@@ -302,7 +310,7 @@ class TestAlerts:
         assert bridge.state.nominal_voltage == 24.0
         assert stub.last_json(bridge.state_topic)["nominal_voltage"] == 24.0
         assert bridge.build_diagnostics()["nominal_voltage"] == 24.0
-        assert stub.payloads_for(bridge.alert_state_topic) == []
+        assert stub.payloads_for(bridge.alert_state_topic) == ["ok"]
 
     def test_auto_nominal_detection_works_with_alerts_disabled(
         self, make_config: MakeConfig
@@ -316,6 +324,75 @@ class TestAlerts:
         assert bridge.state.nominal_voltage == 48.0
         assert stub.last_json(bridge.state_topic)["nominal_voltage"] == 48.0
         assert bridge.build_diagnostics()["nominal_voltage"] == 48.0
+
+    def test_disabled_alerts_clear_retained_state_on_start(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(enable_alerts=False)
+        stub = StubPublisher()
+        bridge = NoopRunBridge(
+            build_device_specs(config)[0],
+            config,
+            stub,  # type: ignore[arg-type]
+        )
+        bridge.start()
+        assert stub.payloads_for(bridge.alert_state_topic) == ["ok"]
+        payload = stub.last_json(bridge.alerts_topic)
+        assert payload["active"] is False
+        assert payload["count"] == 0
+        assert payload["alerts"] == []
+        assert payload["details"] == []
+        assert "nominal_voltage" in payload
+        assert "battery_chemistry" in payload
+
+    def test_disabled_alerts_clear_publishes_only_once(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(enable_alerts=False)
+        stub = StubPublisher()
+        bridge = self._bridge(config, stub)
+        bridge.clear_inactive_alerts()
+        bridge.check_alerts({"soc": 1.0})
+        bridge.handle_data({"voltage": 12.0, "soc": 80.0}, "battery")
+        assert stub.payloads_for(bridge.alert_state_topic) == ["ok"]
+        assert len(stub.payloads_for(bridge.alerts_topic)) == 1
+
+    def test_disabled_alerts_reset_latched_alert_state(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(enable_alerts=False)
+        stub = StubPublisher()
+        bridge = self._bridge(config, stub)
+        bridge.state.alert_state = "alert"
+        bridge.state.active_alerts = ["soc_low", "voltage_low"]
+        bridge._last_alert_signature = ("soc_low", "voltage_low")
+        bridge.clear_inactive_alerts()
+        assert bridge.state.alert_state == "ok"
+        assert bridge.state.active_alerts == []
+        assert bridge._last_alert_signature == ()
+        assert stub.payloads_for(bridge.alert_state_topic) == ["ok"]
+        payload = stub.last_json(bridge.alerts_topic)
+        assert payload["active"] is False
+        assert payload["count"] == 0
+        assert payload["alerts"] == []
+        assert payload["details"] == []
+
+    def test_enabled_alerts_never_publish_disabled_reset(
+        self, make_config: MakeConfig
+    ) -> None:
+        config = make_config(alert_soc_min=20.0)
+        stub = StubPublisher()
+        bridge = NoopRunBridge(
+            build_device_specs(config)[0],
+            config,
+            stub,  # type: ignore[arg-type]
+        )
+        bridge.start()
+        assert stub.messages == []
+        assert bridge.check_alerts({"soc": 15.0}) == ["soc_low"]
+        assert bridge.check_alerts({"soc": 14.0}) == ["soc_low"]
+        assert bridge.check_alerts({"soc": 85.0}) == []
+        assert stub.payloads_for(bridge.alert_state_topic) == ["alert", "ok"]
 
     def test_battery_frame_latches_nominal_once_after_two_frames(
         self, make_config: MakeConfig
