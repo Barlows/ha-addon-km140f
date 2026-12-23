@@ -486,3 +486,40 @@ class TestDeviceSpecs:
             "Battery 2",
             "Battery 3",
         ]
+
+
+class TestHardeningAndPackaging:
+    @pytest.mark.parametrize(
+        "env_var",
+        [
+            "THROTTLE_HEARTBEAT_INTERVAL",
+            "ALERT_SOC_MIN",
+            "ALERT_SOC_RECOVERY",
+            "ALERT_VOLTAGE_HYSTERESIS",
+            "ALERT_VOLTAGE_MIN",
+            "ALERT_VOLTAGE_MAX",
+            "NOMINAL_VOLTAGE",
+            "BATTERY_CAPACITY_AH",
+        ],
+    )
+    @pytest.mark.parametrize("bad_value", ["nan", "inf", "-inf"])
+    def test_non_finite_float_env_values_are_rejected(
+        self, env_var: str, bad_value: str
+    ) -> None:
+        _config, errors = load_config({env_var: bad_value})
+        assert any(env_var in error and "finite" in error for error in errors)
+
+    def test_non_finite_float_in_device_config_is_rejected(self) -> None:
+        _config, errors = load_config(
+            {"DEVICE_CONFIG": json.dumps({"10.0.0.1": {"nominal_voltage": "nan"}})}
+        )
+        assert any("nominal_voltage" in error and "finite" in error for error in errors)
+
+    def test_addon_packaging_maps_ssl_and_guards_options_file(self) -> None:
+        root = Path(__file__).resolve().parent.parent / "km140f"
+        config_yaml = (root / "config.yaml").read_text(encoding="utf-8")
+        assert "ssl:ro" in config_yaml
+        run_script = (root / "rootfs/etc/services.d/km140f/run").read_text(
+            encoding="utf-8"
+        )
+        assert "[ -f /data/options.json ]" in run_script

@@ -270,7 +270,7 @@ def build_component(
         "name": sensor["name"],
         "unique_id": f"{device_id}_{sensor['uid']}",
         "state_topic": topic,
-        "value_template": f"{{{{ value_json.{sensor['key']} }}}}",
+        "value_template": f"{{{{ value_json.get('{sensor['key']}') }}}}",
     }
 
     if sensor.get("device_class"):

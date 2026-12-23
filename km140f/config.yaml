@@ -1,6 +1,6 @@
 name: "Junctek KM140F"
 description: "TCP→MQTT bridge for Junctek KM140F battery monitor via WiFi module"
-version: "2.6.2"
+version: "2.6.3"
 slug: "km140f"
 url: "https://github.com/Barlows/ha-addon-km140f"
 arch:
@@ -10,7 +10,8 @@ arch:
   - armv7
 
 host_network: true
-map: []
+map:
+  - ssl:ro
 init: false
 boot: auto
 startup: application

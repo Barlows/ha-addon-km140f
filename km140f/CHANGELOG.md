@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.6.3
+
+### Bug Fixes
+- **Standalone Docker / Compose boot fixed** — the s6 `run` script now only exports `bashio::config` options when `/data/options.json` exists, preserving environment variables in `docker compose up` and standalone `docker run` deployments.
+- **Custom MQTT TLS CA certificates accessible in Home Assistant OS** — `config.yaml` now maps `ssl:ro` so custom CA bundles under `/ssl/` (e.g. `/ssl/ca.crt`) can be read inside the add-on container.
+- **Undefined-safe MQTT discovery templates** — JSON sensor `value_template` definitions now use `value_json.get('<key>')`, preventing Home Assistant float-conversion errors on initial or partial `:A=`/`:C=` state payloads.
+- **MQTT reconnect flush ordering fixed** — buffered payloads wait until `_on_mqtt_connected` finishes publishing discovery and reconciling per-device/bridge availability, preventing stale buffered availability from flashing out before reconciliation.
+- **HTTP reload recovery and disconnect handling** — a SIGHUP reload that fails both new-port binding and fallback restoration now resets active listener tracking so subsequent reloads can recover; health and metrics handlers also silently ignore client `BrokenPipeError`/`ConnectionResetError`.
+- **Non-finite float validation and IPv6 wildcard healthcheck** — `NaN` and `inf` float config values are rejected during load, and `km140f-healthcheck` now normalizes bracketed `[::]` to `127.0.0.1`.
+
+### Improvements
+- CI's Docker smoke test now runs the image's default s6 entrypoint instead of overriding it with `--entrypoint python3`.
+- Multi-device web UI heading (`<h1>`) now matches the multi-device `<title>`, and README/WIKI documentation was updated for `/ssl` mapping, diagnostics entities, HTTP endpoints, and `docker compose`.
+- Added regression tests covering MQTT connect flush order, discovery templates, non-finite float rejection, `[::]` healthcheck URLs, failed-restore reload recovery, and add-on packaging.
+
 ## 2.6.2
 
 ### Bug Fixes

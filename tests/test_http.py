@@ -316,6 +316,7 @@ class TestWebUIHandler:
             assert 'href="/api/history.csv?device_id=junctek_km140f"' in body
             assert 'href="/api/history.csv?device_id=junctek_km140f_2"' in body
             assert 'const devices = ["junctek_km140f", "junctek_km140f_2"];' in body
+            assert "<h1>KM140F Battery Monitor</h1>" in body
             assert "Bank 2" in body
         finally:
             server.shutdown()

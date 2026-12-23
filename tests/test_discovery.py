@@ -127,3 +127,13 @@ class TestPublishDiscovery:
 
     def test_alert_sensor_definition_is_reused(self) -> None:
         assert ALERT_STATE_SENSOR["uid"] == "alert_state"
+
+    def test_json_templates_use_undefined_safe_get_lookup(self) -> None:
+        comps = _components(build_device_discovery("dev1", "Dev 1", "1.0"))
+        for uid, component in comps.items():
+            if uid == "alert_state":
+                assert "value_template" not in component
+                continue
+            template = component["value_template"]
+            assert template.startswith("{{ value_json.get('")
+            assert template.endswith("') }}")

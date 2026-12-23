@@ -1062,3 +1062,63 @@ class TestBridgeAvailability:
         ) in stub.messages
         assert ("battery/availability", "offline", True) in stub.messages
         assert ("battery_2/availability", "offline", True) in stub.messages
+
+    def test_mqtt_connect_defers_buffer_flush_until_reconciliation_completes(
+        self, make_config: MakeConfig
+    ) -> None:
+        class DummyResult:
+            rc = 0
+
+        class RecordingClient:
+            def __init__(self) -> None:
+                self.published: list[tuple[str, str, bool]] = []
+                self.on_connect: Any = None
+                self.on_disconnect: Any = None
+                self.on_message: Any = None
+
+            def publish(
+                self, topic: str, payload: str, retain: bool = False
+            ) -> DummyResult:
+                self.published.append((topic, payload, retain))
+                return DummyResult()
+
+            def subscribe(self, topic: str, qos: int = 0) -> None:
+                del topic, qos
+
+        config = make_config(
+            monitor_hosts=("10.0.0.1", "10.0.0.2"),
+            device_id="battery",
+            enable_persistence=False,
+        )
+        client = RecordingClient()
+        publisher = MqttPublisher(config, client=client)  # type: ignore[arg-type]
+        manager = BridgeManager(config)
+        manager.publisher = publisher
+        manager.bridges = [
+            DeviceBridge(spec, config, publisher) for spec in build_device_specs(config)
+        ]
+        publisher.set_handlers(
+            on_connected=manager._on_mqtt_connected,
+            on_birth=manager._on_ha_birth,
+        )
+
+        # Buffer a stale online availability and a state payload while offline.
+        publisher.publish("battery_2/availability", "online", retain=True)
+        publisher.publish("battery_2/state", json.dumps({"voltage": 52.0}), retain=True)
+
+        publisher._handle_connect(client, None, None, 0)  # type: ignore[arg-type]
+
+        topics = [topic for topic, _payload, _retain in client.published]
+        # Stale buffered availability must be superseded by reconciliation, never sent.
+        assert ("battery_2/availability", "online", True) not in client.published
+        assert ("battery_2/availability", "offline", True) in client.published
+        # Both discovery configs and bridge availability precede buffered state flush.
+        assert topics.index("homeassistant/device/battery/config") < topics.index(
+            "battery_2/state"
+        )
+        assert topics.index("homeassistant/device/battery_2/config") < topics.index(
+            "battery_2/state"
+        )
+        assert topics.index("battery/bridge/availability") < topics.index(
+            "battery_2/state"
+        )

@@ -103,13 +103,12 @@ jobs:
             -e ENABLE_HEALTH_CHECK=false km140f:ci
 
           docker run -d --name km140f-ci \
-            --entrypoint python3 \
             -e MONITOR_HOST=127.0.0.1 -e MQTT_HOST=127.0.0.1 \
             -e ENABLE_PERSISTENCE=false -e ENABLE_METRICS=false \
             -e ENABLE_WEB_UI=true -e WEB_UI_PORT=18082 \
             -e HTTP_BIND_HOST=0.0.0.0 -e HEALTH_CHECK_PORT=18081 \
             -e RECONNECT_DELAY=1 -e MAX_RECONNECT_DELAY=2 \
-            km140f:ci /km140f.py
+            km140f:ci
           trap 'docker logs km140f-ci || true; docker rm -f km140f-ci || true' EXIT
 
           for _ in $(seq 1 20); do

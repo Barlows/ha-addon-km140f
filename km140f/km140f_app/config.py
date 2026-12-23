@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import ssl
@@ -188,10 +189,14 @@ def _env_float(
     if raw is None or raw.strip() == "":
         return default
     try:
-        return float(raw.strip())
+        value = float(raw.strip())
     except ValueError:
         errors.append(f"{name} must be a number, got {raw!r}")
         return default
+    if not math.isfinite(value):
+        errors.append(f"{name} must be a finite number, got {raw!r}")
+        return default
+    return value
 
 
 def _env_optional_float(
@@ -201,10 +206,14 @@ def _env_optional_float(
     if raw == "":
         return None
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         errors.append(f"{name} must be a number, got {raw!r}")
         return None
+    if not math.isfinite(value):
+        errors.append(f"{name} must be a finite number, got {raw!r}")
+        return None
+    return value
 
 
 def _env_bool(
@@ -274,10 +283,14 @@ def _parse_device_overrides(
         if raw_value is None or raw_value == "":
             return None
         try:
-            return float(str(raw_value))
+            parsed = float(str(raw_value))
         except ValueError:
             errors.append(f"DEVICE_CONFIG[{key!r}].{name} must be a number")
             return None
+        if not math.isfinite(parsed):
+            errors.append(f"DEVICE_CONFIG[{key!r}].{name} must be a finite number")
+            return None
+        return parsed
 
     def opt_str(section: Mapping[str, object], name: str) -> str | None:
         raw_value = section.get(name)

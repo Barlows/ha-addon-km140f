@@ -21,7 +21,7 @@ def _load_options() -> dict[str, object]:
 
 
 def health_url(host: str, port: str) -> str:
-    if host in ("", "0.0.0.0", "::"):
+    if host in ("", "0.0.0.0", "::", "[::]"):
         host = "127.0.0.1"
     elif ":" in host and not host.startswith("["):
         host = f"[{host}]"

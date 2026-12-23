@@ -1,79 +1,83 @@
 #!/usr/bin/with-contenv bashio
 
-export MONITOR_HOST=$(bashio::config 'monitor_host')
-export MONITOR_HOSTS=$(bashio::config 'monitor_hosts')
-export MONITOR_PORT=$(bashio::config 'monitor_port')
+if [ -f /data/options.json ]; then
+  export MONITOR_HOST=$(bashio::config 'monitor_host')
+  export MONITOR_HOSTS=$(bashio::config 'monitor_hosts')
+  export MONITOR_PORT=$(bashio::config 'monitor_port')
 
-# Resolve the Supervisor-managed Mosquitto service even when mqtt_host is set
-# explicitly. Keeping these separate lets SIGHUP reload switch back to the
-# service after the saved mqtt_host option is cleared.
-if bashio::services.available 'mqtt'; then
-  export KM140F_SERVICE_MQTT_HOST="$(bashio::services 'mqtt' 'host')"
-  export KM140F_SERVICE_MQTT_PORT="$(bashio::services 'mqtt' 'port')"
-  export KM140F_SERVICE_MQTT_USER="$(bashio::services 'mqtt' 'username')"
-  export KM140F_SERVICE_MQTT_PASS="$(bashio::services 'mqtt' 'password')"
-fi
+  # Resolve the Supervisor-managed Mosquitto service even when mqtt_host is set
+  # explicitly. Keeping these separate lets SIGHUP reload switch back to the
+  # service after the saved mqtt_host option is cleared.
+  if bashio::services.available 'mqtt'; then
+    export KM140F_SERVICE_MQTT_HOST="$(bashio::services 'mqtt' 'host')"
+    export KM140F_SERVICE_MQTT_PORT="$(bashio::services 'mqtt' 'port')"
+    export KM140F_SERVICE_MQTT_USER="$(bashio::services 'mqtt' 'username')"
+    export KM140F_SERVICE_MQTT_PASS="$(bashio::services 'mqtt' 'password')"
+  fi
 
-# Prefer the Supervisor-managed Mosquitto service when mqtt_host is left empty,
-# so users do not have to copy credentials into the add-on options.
-MQTT_HOST=$(bashio::config 'mqtt_host')
-if [ -z "${MQTT_HOST}" ]; then
-  if [ -n "${KM140F_SERVICE_MQTT_HOST:-}" ]; then
-    export MQTT_HOST="${KM140F_SERVICE_MQTT_HOST}"
-    export MQTT_PORT="${KM140F_SERVICE_MQTT_PORT:-$(bashio::config 'mqtt_port')}"
-    export MQTT_USER="${KM140F_SERVICE_MQTT_USER:-}"
-    export MQTT_PASS="${KM140F_SERVICE_MQTT_PASS:-}"
-    bashio::log.info "Using Supervisor MQTT service at ${MQTT_HOST}:${MQTT_PORT}"
+  # Prefer the Supervisor-managed Mosquitto service when mqtt_host is left empty,
+  # so users do not have to copy credentials into the add-on options.
+  MQTT_HOST=$(bashio::config 'mqtt_host')
+  if [ -z "${MQTT_HOST}" ]; then
+    if [ -n "${KM140F_SERVICE_MQTT_HOST:-}" ]; then
+      export MQTT_HOST="${KM140F_SERVICE_MQTT_HOST}"
+      export MQTT_PORT="${KM140F_SERVICE_MQTT_PORT:-$(bashio::config 'mqtt_port')}"
+      export MQTT_USER="${KM140F_SERVICE_MQTT_USER:-}"
+      export MQTT_PASS="${KM140F_SERVICE_MQTT_PASS:-}"
+      bashio::log.info "Using Supervisor MQTT service at ${MQTT_HOST}:${MQTT_PORT}"
+    else
+      bashio::log.warning "MQTT service not found; falling back to configured MQTT host"
+      export MQTT_HOST="core-mosquitto"
+      export MQTT_PORT=$(bashio::config 'mqtt_port')
+      export MQTT_USER=$(bashio::config 'mqtt_user')
+      export MQTT_PASS=$(bashio::config 'mqtt_pass')
+    fi
   else
-    bashio::log.warning "MQTT service not found; falling back to configured MQTT host"
-    export MQTT_HOST="core-mosquitto"
+    export MQTT_HOST
     export MQTT_PORT=$(bashio::config 'mqtt_port')
     export MQTT_USER=$(bashio::config 'mqtt_user')
     export MQTT_PASS=$(bashio::config 'mqtt_pass')
   fi
+
+  export MQTT_USE_TLS=$(bashio::config 'mqtt_use_tls')
+  export MQTT_TLS_CA_CERT=$(bashio::config 'mqtt_tls_ca_cert')
+  export DEVICE_ID=$(bashio::config 'device_id')
+  export DEVICE_NAME=$(bashio::config 'device_name')
+  export POLL_C_INTERVAL=$(bashio::config 'poll_c_interval')
+  export RECONNECT_DELAY=$(bashio::config 'reconnect_delay')
+  export MAX_RECONNECT_DELAY=$(bashio::config 'max_reconnect_delay')
+  export SOCKET_TIMEOUT=$(bashio::config 'socket_timeout')
+  export STALE_TIMEOUT=$(bashio::config 'stale_timeout')
+  export MQTT_KEEPALIVE=$(bashio::config 'mqtt_keepalive')
+  export BUFFER_MAX_SIZE=$(bashio::config 'buffer_max_size')
+  export LOG_LEVEL=$(bashio::config 'log_level')
+  export LOG_FORMAT=$(bashio::config 'log_format')
+  export HTTP_BIND_HOST=$(bashio::config 'http_bind_host')
+  export ENABLE_METRICS=$(bashio::config 'enable_metrics')
+  export METRICS_PORT=$(bashio::config 'metrics_port')
+  export ENABLE_HEALTH_CHECK=$(bashio::config 'enable_health_check')
+  export HEALTH_CHECK_PORT=$(bashio::config 'health_check_port')
+  export ENABLE_WEB_UI=$(bashio::config 'enable_web_ui')
+  export WEB_UI_PORT=$(bashio::config 'web_ui_port')
+  export ENABLE_PERSISTENCE=$(bashio::config 'enable_persistence')
+  export DB_RETENTION_DAYS=$(bashio::config 'db_retention_days')
+  export DB_WRITE_INTERVAL=$(bashio::config 'db_write_interval')
+  export ENABLE_ALERTS=$(bashio::config 'enable_alerts')
+  export ALERT_VOLTAGE_MIN=$(bashio::config 'alert_voltage_min')
+  export ALERT_VOLTAGE_MAX=$(bashio::config 'alert_voltage_max')
+  export ALERT_SOC_MIN=$(bashio::config 'alert_soc_min')
+  export ALERT_SOC_RECOVERY=$(bashio::config 'alert_soc_recovery')
+  export ALERT_VOLTAGE_HYSTERESIS=$(bashio::config 'alert_voltage_hysteresis')
+  export ALERT_COOLDOWN=$(bashio::config 'alert_cooldown')
+  export BATTERY_CHEMISTRY=$(bashio::config 'battery_chemistry')
+  export NOMINAL_VOLTAGE=$(bashio::config 'nominal_voltage')
+  export BATTERY_CAPACITY_AH=$(bashio::config 'battery_capacity_ah')
+  export DIAGNOSTICS_INTERVAL=$(bashio::config 'diagnostics_interval')
+  export DEVICE_CONFIG=$(bashio::config 'device_config')
 else
-  export MQTT_HOST
-  export MQTT_PORT=$(bashio::config 'mqtt_port')
-  export MQTT_USER=$(bashio::config 'mqtt_user')
-  export MQTT_PASS=$(bashio::config 'mqtt_pass')
+  bashio::log.info "No /data/options.json found; using environment variables"
 fi
 
-export MQTT_USE_TLS=$(bashio::config 'mqtt_use_tls')
-export MQTT_TLS_CA_CERT=$(bashio::config 'mqtt_tls_ca_cert')
-export DEVICE_ID=$(bashio::config 'device_id')
-export DEVICE_NAME=$(bashio::config 'device_name')
-export POLL_C_INTERVAL=$(bashio::config 'poll_c_interval')
-export RECONNECT_DELAY=$(bashio::config 'reconnect_delay')
-export MAX_RECONNECT_DELAY=$(bashio::config 'max_reconnect_delay')
-export SOCKET_TIMEOUT=$(bashio::config 'socket_timeout')
-export STALE_TIMEOUT=$(bashio::config 'stale_timeout')
-export MQTT_KEEPALIVE=$(bashio::config 'mqtt_keepalive')
-export BUFFER_MAX_SIZE=$(bashio::config 'buffer_max_size')
-export LOG_LEVEL=$(bashio::config 'log_level')
-export LOG_FORMAT=$(bashio::config 'log_format')
-export HTTP_BIND_HOST=$(bashio::config 'http_bind_host')
-export ENABLE_METRICS=$(bashio::config 'enable_metrics')
-export METRICS_PORT=$(bashio::config 'metrics_port')
-export ENABLE_HEALTH_CHECK=$(bashio::config 'enable_health_check')
-export HEALTH_CHECK_PORT=$(bashio::config 'health_check_port')
-export ENABLE_WEB_UI=$(bashio::config 'enable_web_ui')
-export WEB_UI_PORT=$(bashio::config 'web_ui_port')
-export ENABLE_PERSISTENCE=$(bashio::config 'enable_persistence')
-export DB_RETENTION_DAYS=$(bashio::config 'db_retention_days')
-export DB_WRITE_INTERVAL=$(bashio::config 'db_write_interval')
-export ENABLE_ALERTS=$(bashio::config 'enable_alerts')
-export ALERT_VOLTAGE_MIN=$(bashio::config 'alert_voltage_min')
-export ALERT_VOLTAGE_MAX=$(bashio::config 'alert_voltage_max')
-export ALERT_SOC_MIN=$(bashio::config 'alert_soc_min')
-export ALERT_SOC_RECOVERY=$(bashio::config 'alert_soc_recovery')
-export ALERT_VOLTAGE_HYSTERESIS=$(bashio::config 'alert_voltage_hysteresis')
-export ALERT_COOLDOWN=$(bashio::config 'alert_cooldown')
-export BATTERY_CHEMISTRY=$(bashio::config 'battery_chemistry')
-export NOMINAL_VOLTAGE=$(bashio::config 'nominal_voltage')
-export BATTERY_CAPACITY_AH=$(bashio::config 'battery_capacity_ah')
-export DIAGNOSTICS_INTERVAL=$(bashio::config 'diagnostics_interval')
-export DEVICE_CONFIG=$(bashio::config 'device_config')
-
-bashio::log.info "Starting Junctek KM140F bridge → ${MONITOR_HOST}:${MONITOR_PORT}"
+bashio::log.info "Starting Junctek KM140F bridge → ${MONITOR_HOSTS:-${MONITOR_HOST:-192.168.0.204}}:${MONITOR_PORT:-8899}"
 
 exec python3 /km140f.py

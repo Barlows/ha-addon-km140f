@@ -43,6 +43,7 @@ def test_health_url_brackets_ipv6_literals_and_normalizes_wildcards() -> None:
     assert health_url("[::1]", "8081") == "http://[::1]:8081/health"
     assert health_url("0.0.0.0", "8081") == "http://127.0.0.1:8081/health"
     assert health_url("::", "8081") == "http://127.0.0.1:8081/health"
+    assert health_url("[::]", "8081") == "http://127.0.0.1:8081/health"
     assert health_url("", "8081") == "http://127.0.0.1:8081/health"
     assert health_url("127.0.0.1", "9000") == "http://127.0.0.1:9000/health"
 

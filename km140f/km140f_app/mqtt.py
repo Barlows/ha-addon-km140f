@@ -59,6 +59,7 @@ class MqttPublisher:
         self._connected = False
         self._buffer: OrderedDict[str, tuple[str, bool]] = OrderedDict()
         self._flushing = False
+        self._defer_flush = False
         self.metrics: dict[str, int] = {
             "mqtt_reconnects": 0,
             "messages_published": 0,
@@ -127,7 +128,7 @@ class MqttPublisher:
             # this topic, so drop the stale copy before flushing the rest.
             if self._buffer.pop(topic, None) is not None:
                 self.metrics["buffer_size"] = len(self._buffer)
-            if self._buffer and not self._flushing:
+            if self._buffer and not self._flushing and not self._defer_flush:
                 self._flush_locked()
             return True
 
@@ -197,10 +198,15 @@ class MqttPublisher:
             except (OSError, RuntimeError) as exc:
                 log.warning("Failed to subscribe to HA status topic: %s", exc)
             if self._on_connected is not None:
+                with self._lock:
+                    self._defer_flush = True
                 try:
                     self._on_connected(self)
                 except (OSError, RuntimeError) as exc:
                     log.warning("Post-connect handler failed: %s", exc)
+                finally:
+                    with self._lock:
+                        self._defer_flush = False
             self.flush()
         else:
             log.error("MQTT connect failed: %s", reason_code)

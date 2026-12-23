@@ -103,7 +103,7 @@ def main() -> None:
         sys.exit(1)
 
     manager = BridgeManager(config)
-    active_http_config = config
+    active_http_config: Config | None = config
     servers = _start_http_servers(config, manager)
     if servers is None:
         log.error("Unable to start configured HTTP listeners; exiting")
@@ -144,22 +144,27 @@ def main() -> None:
             if reloaded:
                 new_config = manager.config
                 setup_logging(new_config.log_level, new_config.log_format)
-                if _http_listener_settings(new_config) != _http_listener_settings(
-                    old_config
-                ):
+                if old_config is None or _http_listener_settings(
+                    new_config
+                ) != _http_listener_settings(old_config):
                     _stop_http_servers(servers)
                     servers = []
                     new_servers = _start_http_servers(new_config, manager)
                     if new_servers is None:
-                        log.error(
-                            "Failed to apply HTTP listener changes; "
-                            "restoring previous listeners"
-                        )
-                        restored_servers = _start_http_servers(old_config, manager)
-                        if restored_servers is None:
-                            log.error("Failed to restore previous HTTP listeners")
+                        if old_config is not None:
+                            log.error(
+                                "Failed to apply HTTP listener changes; "
+                                "restoring previous listeners"
+                            )
+                            restored_servers = _start_http_servers(old_config, manager)
+                            if restored_servers is None:
+                                log.error("Failed to restore previous HTTP listeners")
+                                active_http_config = None
+                            else:
+                                servers = restored_servers
                         else:
-                            servers = restored_servers
+                            log.error("Failed to start HTTP listeners after reload")
+                            active_http_config = None
                     else:
                         servers = new_servers
                         active_http_config = new_config

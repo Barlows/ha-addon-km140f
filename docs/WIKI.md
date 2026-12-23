@@ -103,7 +103,7 @@ make typecheck
 ### Docker Compose
 
 ```bash
-docker-compose up -d
+docker compose up -d
 ```
 
 ## FAQ
@@ -114,7 +114,7 @@ A: Yes! Set `MONITOR_HOSTS` to a comma-separated list of IP addresses.
 
 **Q: How do I enable MQTT TLS?**
 
-A: Set `mqtt_use_tls` to `true` and optionally provide `mqtt_tls_ca_cert`. The CA file contents are validated at startup and reload.
+A: Set `mqtt_use_tls` to `true` and optionally provide `mqtt_tls_ca_cert` (for example `/ssl/ca.crt`; the add-on mounts `/ssl` read-only). The CA file contents are validated at startup and reload.
 
 **Q: What happens if MQTT goes down?**
 

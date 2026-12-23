@@ -155,14 +155,17 @@ class _BaseHandler(BaseHTTPRequestHandler):
             for value in extra_headers.values():
                 if "\r" in value or "\n" in value:
                     raise ValueError("HTTP header values cannot contain CR or LF")
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
-        if extra_headers:
-            for key, value in extra_headers.items():
-                self.send_header(key, value)
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            if extra_headers:
+                for key, value in extra_headers.items():
+                    self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # Client disconnected before response was sent
 
 
 class WebUIHandler(_BaseHandler):
@@ -446,7 +449,7 @@ class WebUIHandler(_BaseHandler):
     </style>
 </head>
 <body>
-    <h1>{_safe(device_name)}</h1>
+    <h1>{title}</h1>
     {"".join(device_cards)}
     {"".join(energy_cards)}
     <section class="card">

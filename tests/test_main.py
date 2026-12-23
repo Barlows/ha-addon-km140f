@@ -324,6 +324,105 @@ class TestMainReload:
             )
         assert exc_info.value.code == 1
 
+    def test_reload_retries_http_listeners_after_failed_restore(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("MONITOR_PORT", "8899")
+        monkeypatch.setenv("ENABLE_METRICS", "false")
+        monkeypatch.setenv("ENABLE_HEALTH_CHECK", "true")
+        monkeypatch.setenv("ENABLE_WEB_UI", "false")
+        monkeypatch.setenv("ENABLE_PERSISTENCE", "false")
+        monkeypatch.setenv("HEALTH_CHECK_PORT", "8081")
+        monkeypatch.delenv("MONITOR_HOSTS", raising=False)
+
+        start_calls: list[int] = []
+        created: list[_FakeHTTPServer] = []
+        reload_configs = [
+            entry.Config(
+                enable_metrics=False,
+                enable_web_ui=False,
+                health_check_port=9091,
+            ),
+            entry.Config(
+                enable_metrics=False,
+                enable_web_ui=False,
+                health_check_port=8081,
+            ),
+        ]
+        # Startup succeeds (1), reload to 9091 fails (2), restore to 8081 fails (3),
+        # second reload back to 8081 succeeds (4).
+        attempt = 0
+
+        def fake_start_http_server(
+            name: str, handler: Any, host: str, port: int, manager: Any
+        ) -> tuple[Any, object] | None:
+            nonlocal attempt
+            del handler, host, manager
+            attempt += 1
+            start_calls.append(port)
+            if attempt in (2, 3):
+                return None
+            server = _FakeHTTPServer(name, port)
+            created.append(server)
+            return server, object()
+
+        class SequencingManager:
+            def __init__(self, config: Any) -> None:
+                self.config = config
+                self._index = 0
+
+            def start(self) -> None:
+                pass
+
+            def reload(self) -> bool:
+                self.config = reload_configs[self._index]
+                self._index += 1
+                return True
+
+            def shutdown(self) -> None:
+                pass
+
+        handlers: dict[int, Any] = {}
+        wait_count = 0
+
+        class MultiWaitEvent:
+            def __init__(self) -> None:
+                self._set = False
+
+            def set(self) -> None:
+                self._set = True
+
+            def clear(self) -> None:
+                self._set = False
+
+            def is_set(self) -> bool:
+                return self._set
+
+            def wait(self, timeout: float) -> bool:
+                nonlocal wait_count
+                del timeout
+                wait_count += 1
+                if wait_count == 1:
+                    handlers[signal.SIGHUP](signal.SIGHUP, None)
+                else:
+                    handlers[signal.SIGTERM](signal.SIGTERM, None)
+                return self._set
+
+        def fake_signal(signum: int, handler: Any) -> None:
+            handlers[signum] = handler
+            if signum == signal.SIGHUP and hasattr(signal, "SIGHUP"):
+                handler(signum, None)
+
+        monkeypatch.setattr(entry, "BridgeManager", SequencingManager)
+        monkeypatch.setattr(entry.threading, "Event", MultiWaitEvent)
+        monkeypatch.setattr(entry.signal, "signal", fake_signal)
+        monkeypatch.setattr(entry, "start_http_server", fake_start_http_server)
+        monkeypatch.setattr(entry, "setup_logging", lambda *_args: None)
+
+        entry.main()
+        assert start_calls == [8081, 9091, 8081, 8081]
+        assert [server.shutdown_calls for server in created] == [1, 1]
+
 
 def test_start_http_servers_cleans_up_partial_listeners(
     monkeypatch: pytest.MonkeyPatch,

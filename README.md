@@ -34,7 +34,7 @@ The add-on connects to the monitor over TCP, parses the push data stream (`:A=` 
 | `mqtt_user` | *(empty)* | MQTT username (if auth enabled and not using Supervisor discovery) |
 | `mqtt_pass` | *(empty)* | MQTT password |
 | `mqtt_use_tls` | `false` | Enable TLS encryption for the MQTT connection |
-| `mqtt_tls_ca_cert` | *(empty)* | Path to a custom CA certificate (optional; contents are validated at startup and reload) |
+| `mqtt_tls_ca_cert` | *(empty)* | Path to a custom CA certificate (optional; e.g. `/ssl/ca.crt` via the read-only `/ssl` mount; contents are validated at startup and reload) |
 | `device_id` | `junctek_km140f` | Unique device ID (used as the MQTT topic prefix; letters, digits, `-`, `_` only) |
 | `device_name` | `Junctek KM140F` | Friendly name shown in Home Assistant |
 | `poll_c_interval` | `30` | How often to request `:C=` energy totals (seconds) |
@@ -70,7 +70,7 @@ The add-on connects to the monitor over TCP, parses the push data stream (`:A=` 
 | `device_config` | *(empty)* | JSON per-device overrides (keyed by host or index; see below) |
 | ~~`sw_version`~~ | — | *Removed in v2.3.1 — now derived from the add-on version automatically* |
 
-Additional environment-only options for Docker/development use: `db_path`, `db_cleanup_interval`, `fallback_file_path` (default `/data/km140f_fallback.jsonl`), `fallback_max_bytes`, `throttle_heartbeat_interval`, `http_bind_host`.
+Additional environment-only options for Docker/development use: `db_path`, `db_cleanup_interval`, `fallback_file_path` (default `/data/km140f_fallback.jsonl`), `fallback_max_bytes`, `throttle_heartbeat_interval`.
 
 `device_config` accepts a JSON object keyed by monitor host (or numeric index) or a JSON array, e.g.:
 
@@ -98,7 +98,7 @@ Supported per-device fields: `host`, `device_id`, `device_name`, `nominal_voltag
 | Total Energy Charged | kWh | cumulative, from `:C=` |
 | Total Energy Discharged | kWh | cumulative, from `:C=` |
 | Status | enum | `Charging` or `Discharging` |
-| Monitor Connected, Last Valid Reading Age, Connection Quality, TCP Reconnects, Frames Received/Invalid, Last Error | diagnostics | Published to retained `<device_id>/diagnostics` topic |
+| Monitor Connected, Last Valid Reading Age, Connection Quality, TCP Reconnects, Frames Received/Invalid, MQTT Reconnects, Buffered/Dropped Messages, Database Available, Add-on Uptime | diagnostics | Published to retained `<device_id>/diagnostics` topic |
 
 ---
 
@@ -128,7 +128,7 @@ Supported per-device fields: `host`, `device_id`, `device_name`, `nominal_voltag
 - **CSV history export**: Download persisted history as CSV via `/api/history.csv`; invalid `device_id` values are rejected with `400`
 - **Shared bridge availability**: A single add-on-level availability topic plus per-device availability, both reset explicitly on MQTT connect and HA restart so stale retained `online` values cannot survive an ungraceful restart
 - **Alert-independent nominal voltage**: Detected or configured nominal voltage is published even when `enable_alerts` is `false`
-- **Docker Compose**: Easy local development with `docker-compose up`
+- **Docker Compose**: Easy local development with `docker compose up`
 
 ### HTTP endpoints
 
@@ -136,12 +136,11 @@ All HTTP servers bind to `http_bind_host` (`127.0.0.1` by default, IPv4 or IPv6)
 
 - `GET /health` (port 8081) — JSON health status; returns `503` unless MQTT and all devices are connected
 - `GET /metrics` (port 8080, when `enable_metrics` is enabled) — Prometheus text metrics
-- `GET /` (port 8082) — live dashboard
+- `GET /` (port 8082) — live dashboard including per-device diagnostics, connection quality, voltage chart, and daily energy
 - `GET /api/data` (port 8082) — latest published values keyed by device ID
 - `GET /api/history?limit=100&device_id=<id>` (port 8082) — recent persisted rows (requires persistence enabled)
 - `GET /api/history.csv?limit=100&device_id=<id>` (port 8082) — CSV export of persisted history
 - `GET /api/energy?days=7&device_id=<id>` (port 8082) — daily charged/discharged kWh aggregated per device from cumulative totals (local calendar days, counter-reset safe)
-- `GET /api/data`, `GET /` (port 8082) — live data snapshot and dashboard including diagnostics/connection quality
 
 ---
 
@@ -162,6 +161,7 @@ Direction: `0` = discharging, `1` = charging. Values with an invalid direction a
 
 | Version | Description |
 | --- | --- |
+| [v2.6.3](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.3) | Standalone Docker/Compose boot fix, `/ssl` read-only mount for custom TLS CAs, undefined-safe MQTT discovery templates, deferred reconnect buffer flush, HTTP reload recovery, non-finite float validation, `[::]` healthcheck fix |
 | [v2.6.2](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.2) | TLS CA validation, atomic SIGHUP reload with rollback, transactional HTTP listener startup/reload, duplicate HTTP port validation, IPv6 HTTP bind support |
 | [v2.6.1](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.1) | Reset retained availability on connect/HA restart, nominal voltage tracking with alerts disabled, CSV/API device_id and header hardening, `/data/options.json` SIGHUP reload, per-device web energy cards and CSV links, Docker image CI validation |
 | [v2.6.0](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.0) | Alert correctness (energy frames no longer clear alerts), MQTT newest-wins ordering, shared bridge availability and reload offline cleanup, valid-frame stale detection, battery chemistry profiles, alert hysteresis, nominal-voltage/capacity overrides, per-device config validation, diagnostics entities, history graph, per-device daily energy API with reset/window handling, CSV export, connection quality, config-aware IPv6-capable healthcheck, `bridge` split into `mqtt`/`alerts`/`manager` modules |
