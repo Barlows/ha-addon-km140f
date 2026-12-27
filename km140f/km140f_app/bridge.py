@@ -426,9 +426,23 @@ class DeviceBridge:
                     exc,
                     delay,
                 )
-                if self._stop_event.wait(delay):
+            except Exception as exc:
+                # One bad read must not end polling for this monitor.
+                if self._stop_event.is_set():
                     break
-                delay = min(delay * 2, self.config.max_reconnect_delay)
+                with self._lock:
+                    self.state.last_error = str(exc)
+                log.exception(
+                    "Unexpected error for %s (%s); reconnecting in %ds",
+                    self.spec.device_id,
+                    self.spec.host,
+                    delay,
+                )
+            else:
+                continue
+            if self._stop_event.wait(delay):
+                break
+            delay = min(delay * 2, self.config.max_reconnect_delay)
 
     def _stream(self) -> None:
         sock: socket.socket | None = None

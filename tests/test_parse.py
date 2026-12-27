@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from km140f_app.protocol import (
     MAX_LINE_BYTES,
     detect_voltage_class,
@@ -199,3 +200,26 @@ class TestVoltageClassDetection:
     def test_48v_pack_does_not_trigger_low_alert(self) -> None:
         _nominal, low, _high = detect_voltage_class(52.7)
         assert 52.7 > low
+
+
+@pytest.mark.parametrize(
+    ("reading", "nominal"),
+    [
+        (14.6, 12.0),
+        (20.0, 24.0),
+        (29.2, 24.0),
+        (29.4, 24.0),
+        (31.0, 24.0),
+        (33.0, 36.0),
+        (38.4, 36.0),
+        (44.0, 48.0),
+        (58.4, 48.0),
+    ],
+)
+def test_voltage_class_allows_for_charging(reading: float, nominal: float) -> None:
+    assert detect_voltage_class(reading)[0] == nominal
+
+
+@pytest.mark.parametrize("prefix", [":A=", ":C="])
+def test_oversized_number_is_an_invalid_frame(prefix: str) -> None:
+    assert parse_frame(prefix + "9" * 400 + ",1,1,1,1,1") is None

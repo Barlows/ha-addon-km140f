@@ -64,7 +64,7 @@ The add-on connects to the monitor over TCP, parses the push data stream (`:A=` 
 | `alert_voltage_hysteresis` | `0.2` | Voltage margin (V) before a low/high-voltage alert clears |
 | `alert_cooldown` | `300` | Seconds between repeated alert log entries |
 | `battery_chemistry` | `auto` | `auto`, `lead_acid`, `agm`, `gel`, `lifepo4`, or `lithium_ion` — selects voltage threshold profile |
-| `nominal_voltage` | *(empty)* | Override the nominal pack voltage (e.g. `12.8` or `24`) instead of auto-detecting |
+| `nominal_voltage` | *(empty)* | Override the nominal pack voltage (e.g. `12.8` or `24`) instead of auto-detecting. Recommended for 36 V and 48 V packs, whose voltage ranges overlap |
 | `battery_capacity_ah` | *(empty)* | Optional battery capacity (Ah) metadata included in diagnostics and fallback snapshots |
 | `diagnostics_interval` | `30` | Seconds between retained diagnostic payloads on `<device_id>/diagnostics` |
 | `device_config` | *(empty)* | JSON per-device overrides (keyed by host or index; see below) |
@@ -119,14 +119,14 @@ Supported per-device fields: `host`, `device_id`, `device_name`, `nominal_voltag
 - **Structured logging**: JSON log format support via `log_format: json`
 - **Configuration validation**: Validates all options at startup with helpful errors; invalid env values, malformed TLS CA files and duplicate enabled HTTP ports are reported before exiting
 - **Docker healthcheck**: `HEALTHCHECK` instruction in Dockerfile
-- **Automatic voltage class detection**: Alert thresholds adapt to 12 V / 24 V / 36 V / 48 V packs; thresholds stay tied to the latched class
+- **Automatic voltage class detection**: Alert thresholds adapt to 12 V / 24 V / 36 V / 48 V packs; thresholds stay tied to the latched class. Set `nominal_voltage` for 36 V and 48 V packs, which overlap between about 40 V and 44.5 V
 - **Actionable alerts**: Stable alert keys (`voltage_low`, `voltage_high`, `soc_low`) published to MQTT, with state-change-only publishing, recovery hysteresis, chemistry-specific voltage profiles, and per-device thresholds
 - **Time-accurate alerts**: Energy (`:C=`) frames are stored in history but never clear active alerts
 - **Configuration hot-reload**: SIGHUP re-reads `/data/options.json` (over the process environment) and rebuilds connections; replacement components are prepared before old ones stop, invalid configuration is rejected with the old configuration kept, and failed HTTP listener changes restore the previous listeners
 - **Data persistence**: SQLite storage for historical data (`db_write_interval` downsampling, 30-day retention, automatic schema migration)
 - **Web UI**: Responsive dashboard at port 8082 with a telemetry card and voltage history graph per device, plus a Daily Energy table and CSV history download for each configured monitor (device names are HTML-escaped; binds localhost by default)
 - **CSV history export**: Download persisted history as CSV via `/api/history.csv`; invalid `device_id` values are rejected with `400`
-- **Shared bridge availability**: A single add-on-level availability topic plus per-device availability, both reset explicitly on MQTT connect and HA restart so stale retained `online` values cannot survive an ungraceful restart
+- **Shared bridge availability**: A single add-on-level availability topic plus per-device availability; sensors need both online, diagnostics need only the add-on, and both are reset explicitly on MQTT connect and HA restart so stale retained `online` values cannot survive an ungraceful restart
 - **Alert-independent nominal voltage**: Detected or configured nominal voltage is published even when `enable_alerts` is `false`
 - **Docker Compose**: Easy local development with `docker compose up`
 
@@ -161,6 +161,7 @@ Direction: `0` = discharging, `1` = charging. Values with an invalid direction a
 
 | Version | Description |
 | --- | --- |
+| [v2.6.4](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.4) | 24 V packs no longer detected as 36 V while charging, disconnected monitors stay unavailable in Home Assistant, bridge thread survives malformed frames |
 | [v2.6.3](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.3) | Standalone Docker/Compose boot fix, `/ssl` read-only mount for custom TLS CAs, undefined-safe MQTT discovery templates, deferred reconnect buffer flush, HTTP reload recovery, non-finite float validation, `[::]` healthcheck fix |
 | [v2.6.2](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.2) | TLS CA validation, atomic SIGHUP reload with rollback, transactional HTTP listener startup/reload, duplicate HTTP port validation, IPv6 HTTP bind support |
 | [v2.6.1](https://github.com/Barlows/ha-addon-km140f/releases/tag/v2.6.1) | Reset retained availability on connect/HA restart, nominal voltage tracking with alerts disabled, CSV/API device_id and header hardening, `/data/options.json` SIGHUP reload, per-device web energy cards and CSV links, Docker image CI validation |

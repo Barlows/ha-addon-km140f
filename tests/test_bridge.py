@@ -7,6 +7,7 @@ import logging
 import time
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 import paho.mqtt.client as mqtt
 import pytest
@@ -1122,3 +1123,23 @@ class TestBridgeAvailability:
         assert topics.index("battery/bridge/availability") < topics.index(
             "battery_2/state"
         )
+
+
+def test_unexpected_error_does_not_end_the_bridge_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = Config(reconnect_delay=1)
+    bridge = DeviceBridge(build_device_specs(config)[0], config, MagicMock())
+    calls: list[int] = []
+
+    def stream() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OverflowError("bad frame")
+        bridge._stop_event.set()
+
+    monkeypatch.setattr(bridge, "_stream", stream)
+    monkeypatch.setattr(bridge._stop_event, "wait", lambda _delay: False)
+    bridge._run()
+    assert len(calls) == 2
+    assert bridge.state.last_error == "bad frame"

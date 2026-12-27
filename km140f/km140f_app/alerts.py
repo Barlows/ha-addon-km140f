@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 
 from .config import Config
-from .protocol import detect_voltage_class
+from .protocol import AMBIGUOUS_36_48_RANGE, detect_voltage_class
 from .state import BridgeState
+
+log = logging.getLogger("km140f.alerts")
 
 # Recovery ratios (low, high) relative to the nominal pack voltage for common
 # battery chemistries. ``auto`` keeps the generic thresholds derived from the
@@ -67,6 +70,14 @@ def update_voltage_class(
             state.volts_max = high
             state.pending_nominal = 0.0
             state.pending_count = 0
+            ambiguous_low, ambiguous_high = AMBIGUOUS_36_48_RANGE
+            if ambiguous_low <= voltage <= ambiguous_high:
+                log.warning(
+                    "%.2fV fits both a 36V and a 48V pack; assumed %.0fV. "
+                    "Set nominal_voltage to fix the pack size",
+                    voltage,
+                    nominal,
+                )
         return
 
     outside_latched = abs(voltage - state.nominal_voltage) / state.nominal_voltage > 0.5

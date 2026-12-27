@@ -21,20 +21,24 @@ VOLTAGE_BANDS: list[tuple[float, float, float]] = [
 ]
 
 
+# Upper reading limit of the 12, 24 and 36 V classes. The 24 V limit leaves room
+# for a charging 24 V pack (up to about 31 V), which is numerically closer to 36.
+VOLTAGE_CLASS_LIMITS: tuple[float, float, float] = (16.0, 31.5, 41.15)
+
+# A charging 36 V pack and a discharged 48 V pack both read in this range.
+AMBIGUOUS_36_48_RANGE: tuple[float, float] = (40.0, 44.5)
+
+
 def detect_voltage_class(voltage: float) -> tuple[float, float, float]:
     """Return (nominal, min, max) for the pack matching an observed voltage.
 
-    Picks the band whose nominal is closest in relative terms, so a 52 V
-    reading on a 48 V pack resolves to 48 V rather than drifting toward 24 V.
+    Uses fixed reading ranges that allow for charging voltages, so a 24 V pack
+    at 29 V is not mistaken for a 36 V pack.
     """
-    best = VOLTAGE_BANDS[-1]
-    best_err = float("inf")
-    for band in VOLTAGE_BANDS:
-        err = abs(voltage - band[0]) / band[0]
-        if err < best_err:
-            best_err = err
-            best = band
-    return best[0], best[1], best[2]
+    for limit, band in zip(VOLTAGE_CLASS_LIMITS, VOLTAGE_BANDS, strict=False):
+        if voltage < limit:
+            return band
+    return VOLTAGE_BANDS[-1]
 
 
 def extract_lines(
@@ -105,7 +109,7 @@ def parse_a(fields: list[str]) -> dict[str, Any] | None:
             "soc": soc,
             "status": "Charging" if charging else "Discharging",
         }
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         log.warning("parse_a error: %s | fields=%s", exc, fields)
         return None
 
@@ -120,7 +124,7 @@ def parse_c(fields: list[str]) -> dict[str, Any] | None:
             "charge_kwh": round(int(fields[0]) / 1000.0, 3),
             "discharge_kwh": round(int(fields[1]) / 1000.0, 3),
         }
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         log.warning("parse_c error: %s | fields=%s", exc, fields)
         return None
 

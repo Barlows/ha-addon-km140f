@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.6.4
+
+### Bug Fixes
+- **Charging 24 V packs are no longer detected as 36 V** — automatic detection now uses fixed reading ranges, so a 24 V pack read at up to 31.5 V stays 24 V instead of raising a false low-voltage alert.
+- **Disconnected monitors stay unavailable in Home Assistant** — discovery now sets `availability_mode: all`. Previously the add-on's own `online` message could mark an unreachable monitor available with old readings. Diagnostic entities depend only on the add-on, so "Monitor Connected" can still report `0`.
+- **A malformed frame no longer stops a monitor** — oversized numbers are rejected as invalid frames, and an unexpected error in a monitor thread is logged and followed by a reconnect.
+
+### Known limitation
+- 36 V and 48 V packs overlap between about 40 V and 44.5 V. Set `nominal_voltage` for these; the add-on logs a warning when it has to guess. A very flat 36 V pack (below 31.5 V) is read as 24 V until it charges above 36 V.
+
+### Improvements
+- Removed a placeholder video link from the tutorial.
+
 ## 2.6.3
 
 ### Bug Fixes

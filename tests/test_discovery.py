@@ -7,6 +7,7 @@ from typing import Any
 
 from km140f_app.discovery import (
     ALERT_STATE_SENSOR,
+    DIAGNOSTIC_SENSORS,
     build_device_discovery,
     discovery_topic,
     legacy_alert_discovery_topic,
@@ -137,3 +138,15 @@ class TestPublishDiscovery:
             template = component["value_template"]
             assert template.startswith("{{ value_json.get('")
             assert template.endswith("') }}")
+
+
+def test_sensors_require_bridge_and_monitor_but_diagnostics_only_bridge() -> None:
+    payload = build_device_discovery("dev_2", "Dev", "1", "dev")
+    topics = [entry["topic"] for entry in payload["availability"]]
+    assert payload["availability_mode"] == "all"
+    assert topics == ["dev/bridge/availability", "dev_2/availability"]
+    for uid, component in payload["cmps"].items():
+        if uid in {sensor["uid"] for sensor in DIAGNOSTIC_SENSORS}:
+            assert [a["topic"] for a in component["availability"]] == topics[:1]
+        else:
+            assert "availability" not in component

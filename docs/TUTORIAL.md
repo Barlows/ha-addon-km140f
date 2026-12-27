@@ -1,12 +1,6 @@
-# Video Tutorial
+# Tutorial
 
 ## Quick Start
-
-[![KM140F Add-on Tutorial](https://img.youtube.com/vi/dQw4w9WgXcQ/0.jpg)](https://www.youtube.com/watch?v=dQw4w9WgXcQ)
-
-*Click the image above to watch the video tutorial.*
-
-## Written Guide
 
 ### 1. Install the Add-on
 

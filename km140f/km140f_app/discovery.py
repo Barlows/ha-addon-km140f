@@ -315,6 +315,12 @@ def build_device_discovery(
         "support_url": "https://github.com/Barlows/ha-addon-km140f/issues",
     }
 
+    bridge_availability = {
+        "topic": bridge_availability_topic(bridge_device_id or device_id),
+        "payload_available": "online",
+        "payload_not_available": "offline",
+    }
+
     components: dict[str, Any] = {}
     for sensor in SENSORS:
         components[sensor["uid"]] = build_component(sensor, device_id)
@@ -325,6 +331,9 @@ def build_device_discovery(
         component = build_component(sensor, device_id)
         component["state_topic"] = diagnostics_topic(device_id)
         component["entity_category"] = "diagnostic"
+        # Diagnostics report on the monitor, so they only require the add-on to
+        # be online. Otherwise "Monitor Connected" could never show 0.
+        component["availability"] = [bridge_availability]
         components[sensor["uid"]] = component
 
     # Alert State reads its dedicated retained topic rather than the throttled
@@ -343,12 +352,10 @@ def build_device_discovery(
         "state_topic": state_topic(device_id),
         "qos": 1,
         # Both the add-on (Last Will) and the individual monitor must be online.
+        # Home Assistant defaults to "latest", where the last message wins.
+        "availability_mode": "all",
         "availability": [
-            {
-                "topic": bridge_availability_topic(bridge_device_id or device_id),
-                "payload_available": "online",
-                "payload_not_available": "offline",
-            },
+            bridge_availability,
             {
                 "topic": availability_topic(device_id),
                 "payload_available": "online",
